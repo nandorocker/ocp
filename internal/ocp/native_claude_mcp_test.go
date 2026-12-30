@@ -249,7 +249,7 @@ func TestNativeAdoptsIdenticalHandCopiedSkillFiles(t *testing.T) {
 		t.Fatalf("adopted file = %q after reset", got)
 	}
 	nativeTestWrite(t, skill, []byte("different"))
-	if _, err := PlanNativeInstall(p, "claude", "default", NativeProfile{Files: map[string][]byte{"skills/hand/SKILL.md": []byte("same")}}); err == nil || !strings.Contains(err.Error(), "collision") {
+	if _, err := PlanNativeInstall(p, "claude", "default", NativeProfile{Files: map[string][]byte{"skills/hand/SKILL.md": []byte("same")}}); err == nil || !strings.Contains(err.Error(), "skills/hand already exists") {
 		t.Fatalf("different file = %v", err)
 	}
 }

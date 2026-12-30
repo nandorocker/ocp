@@ -148,7 +148,7 @@ Claude output uses `~/.claude/settings.json`, a bounded block in `~/.claude/CLAU
 
 Codex output uses `~/.codex/config.toml`, a bounded block in `~/.codex/AGENTS.md`, standalone agent files, and selected entries under `~/.agents/skills/`. A non-empty global `AGENTS.override.md` is rejected when it would hide OCP instructions.
 
-OCP preserves unrelated settings and guide text. Codex TOML edits preserve unrelated comments and formatting; Claude JSON may be reformatted. Existing values of owned settings are recorded for reset. Unmanaged generated-file collisions, edited owned content, and destination symlinks are refused. Credentials, runtime state, history, and entire native home directories are not taken over. Custom `CLAUDE_CONFIG_DIR`/`CODEX_HOME` environments are currently refused rather than installing into the wrong location.
+OCP preserves unrelated settings and guide text. Codex TOML edits preserve unrelated comments and formatting; Claude JSON may be reformatted. Existing values of owned settings are recorded for reset. Unmanaged generated-file collisions, edited owned content, and destination symlinks are refused; `ocp apply --preview` lists every such conflict in every harness at once. Credentials, runtime state, history, and entire native home directories are not taken over. Custom `CLAUDE_CONFIG_DIR`/`CODEX_HOME` environments are currently refused rather than installing into the wrong location.
 
 Each native target has separate ownership records, stored as version 4. An older OCP refuses them rather than forgetting what it owns. OpenCode activation in multi-harness mode is pinned to an immutable release, so updates of another target cannot change a skipped OpenCode setup.
 

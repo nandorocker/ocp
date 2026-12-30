@@ -152,6 +152,27 @@ func nativePath(p Paths, harness, key string) (string, error) {
 	return filepath.Join(root, filepath.FromSlash(rel)), nil
 }
 
+// ConflictError lists everything in a harness's own files that stops OCP from
+// updating it. Planning collects them all, so they can be fixed in one go.
+type ConflictError struct{ Conflicts []string }
+
+func (e *ConflictError) Error() string { return strings.Join(e.Conflicts, "\n") }
+
+func (e *ConflictError) add(format string, args ...any) {
+	message := fmt.Sprintf(format, args...)
+	for _, known := range e.Conflicts {
+		if known == message {
+			return
+		}
+	}
+	e.Conflicts = append(e.Conflicts, message)
+}
+
+// symlinkError is a destination OCP will not write through.
+type symlinkError struct{ path string }
+
+func (e *symlinkError) Error() string { return "refusing symlink destination: " + e.path }
+
 // Refuse symlinks in destination ancestors as well as at the leaf. This is not
 // a defense against a hostile same-user process racing filesystem operations.
 func nativeRead(path string) ([]byte, bool, error) {
@@ -165,7 +186,7 @@ func nativeRead(path string) ([]byte, bool, error) {
 			return nil, false, err
 		}
 		if err == nil && info.Mode()&os.ModeSymlink != 0 {
-			return nil, false, fmt.Errorf("refusing symlink destination: %s", current)
+			return nil, false, &symlinkError{current}
 		}
 		if filepath.Dir(current) == current {
 			break
@@ -321,12 +342,24 @@ func planNative(p Paths, harness, profile string, rendered NativeProfile, reset 
 	if err != nil {
 		return plan, err
 	}
+	conflicts := &ConflictError{}
+	// linked records a symlinked destination as a conflict. Nothing else is
+	// checked about that destination.
+	linked := func(err error) bool {
+		link := new(symlinkError)
+		if !errors.As(err, &link) {
+			return false
+		}
+		conflicts.add("%v", link)
+		return true
+	}
 	if harness == "codex" && len(rendered.Guide) > 0 {
 		root, _ := nativeRoot(p, harness)
-		if data, exists, err := nativeRead(filepath.Join(root, "AGENTS.override.md")); err != nil {
+		if data, exists, err := nativeRead(filepath.Join(root, "AGENTS.override.md")); linked(err) {
+		} else if err != nil {
 			return plan, err
 		} else if exists && len(bytes.TrimSpace(data)) > 0 {
-			return plan, errors.New("Codex AGENTS.override.md would hide the OCP guide; remove the override or omit shared instructions")
+			conflicts.add("Codex AGENTS.override.md would hide the OCP guide; remove the override or omit shared instructions")
 		}
 	}
 	next := nativeState{Version: nativeStateVersion, Profile: profile, Files: map[string]nativeFile{}}
@@ -358,7 +391,9 @@ func planNative(p Paths, harness, profile string, rendered NativeProfile, reset 
 	}
 	configPath, _ := nativePath(p, harness, "config")
 	data, configExists, err := nativeRead(configPath)
-	if err != nil {
+	if linked(err) {
+		old.Keys, rendered.Settings = nil, nil
+	} else if err != nil {
 		return plan, err
 	}
 	next.ConfigOriginalExists = configExists
@@ -383,7 +418,8 @@ func planNative(p Paths, harness, profile string, rendered NativeProfile, reset 
 	for _, owned := range old.Keys {
 		value, exists := keyValue(settings, owned.Path)
 		if !exists || !nativeEqual(value, owned.Installed) {
-			return plan, fmt.Errorf("%s setting %s was edited outside OCP", harness, strings.Join(owned.Path, "."))
+			conflicts.add("%s setting %s was edited outside OCP", harness, strings.Join(owned.Path, "."))
+			continue
 		}
 		if err := putKey(settings, owned.Path, owned.Original, owned.OriginalExists); err != nil {
 			return plan, err
@@ -414,7 +450,8 @@ func planNative(p Paths, harness, profile string, rendered NativeProfile, reset 
 			// overwritten, then restored.
 			adopted := ownedBefore[strings.Join(owned.Path, "\x00")]
 			if owned.Path[0] != "env" && !adopted && owned.OriginalExists && !nativeEqual(owned.Original, owned.Installed) {
-				return plan, fmt.Errorf("%s %s %q already exists and is not owned by OCP; remove it or make it identical", harness, owned.Path[0], owned.Path[1])
+				conflicts.add("%s %s %q already exists and is not owned by OCP; remove it or make it identical", harness, owned.Path[0], owned.Path[1])
+				continue
 			}
 		}
 		if err := putKey(settings, owned.Path, owned.Installed, true); err != nil {
@@ -422,7 +459,7 @@ func planNative(p Paths, harness, profile string, rendered NativeProfile, reset 
 		}
 		next.Keys = append(next.Keys, owned)
 	}
-	if !reflect.DeepEqual(beforeSettings, settings) {
+	if len(conflicts.Conflicts) == 0 && !reflect.DeepEqual(beforeSettings, settings) {
 		var encoded []byte
 		if harness == "claude" {
 			encoded, err = json.MarshalIndent(settings, "", "  ")
@@ -502,13 +539,17 @@ func planNative(p Paths, harness, profile string, rendered NativeProfile, reset 
 			return plan, err
 		}
 		b, exists, err := nativeRead(path)
+		if linked(err) {
+			continue
+		}
 		if err != nil {
 			return plan, err
 		}
 		owned, wasOwned := old.Files[rel]
 		desired, want := next.Files[rel]
 		if wasOwned && (!exists || !bytes.Equal(b, owned.Data)) {
-			return plan, fmt.Errorf("%s was edited outside OCP", path)
+			conflicts.add("%s was edited outside OCP", path)
+			continue
 		}
 		if wasOwned && exists {
 			info, err := os.Stat(path)
@@ -516,12 +557,14 @@ func planNative(p Paths, harness, profile string, rendered NativeProfile, reset 
 				return plan, err
 			}
 			if uint32(info.Mode().Perm()) != owned.Mode {
-				return plan, fmt.Errorf("%s permissions were edited outside OCP", path)
+				conflicts.add("%s permissions were edited outside OCP", path)
+				continue
 			}
 		}
 		if !wasOwned && exists {
 			if !want || !bytes.Equal(b, desired.Data) {
-				return plan, fmt.Errorf("refusing unmanaged file collision: %s", path)
+				conflicts.add("%s", collisionMessage(path, rel))
+				continue
 			}
 			info, err := os.Stat(path)
 			if err != nil {
@@ -556,36 +599,41 @@ func planNative(p Paths, harness, profile string, rendered NativeProfile, reset 
 	}
 	guidePath, _ := nativePath(p, harness, "guide")
 	guide, guideExists, err := nativeRead(guidePath)
-	if err != nil {
+	if linked(err) {
+		old.Guide, rendered.Guide = nil, nil
+	} else if err != nil {
 		return plan, err
 	}
 	next.GuideOriginalExists = guideExists
 	if len(old.Guide) > 0 {
 		next.GuideOriginalExists = old.GuideOriginalExists
 	}
+	edited := len(old.Guide) > 0 && bytes.Count(guide, old.Guide) != 1
 	if len(old.Guide) > 0 {
-		if bytes.Count(guide, old.Guide) != 1 {
-			return plan, fmt.Errorf("%s managed instruction block was edited outside OCP", harness)
-		}
 		guide = bytes.Replace(guide, old.Guide, nil, 1)
 	}
-	if bytes.Contains(guide, []byte("<!-- BEGIN OCP MANAGED -->")) || bytes.Contains(guide, []byte("<!-- END OCP MANAGED -->")) {
-		return plan, fmt.Errorf("%s contains an unowned OCP instruction block", guidePath)
+	if edited {
+		conflicts.add("%s managed instruction block was edited outside OCP", harness)
+	} else if bytes.Contains(guide, []byte("<!-- BEGIN OCP MANAGED -->")) || bytes.Contains(guide, []byte("<!-- END OCP MANAGED -->")) {
+		conflicts.add("%s contains an unowned OCP instruction block", guidePath)
 	}
 	if bytes.Contains(rendered.Guide, []byte("<!-- BEGIN OCP MANAGED -->")) || bytes.Contains(rendered.Guide, []byte("<!-- END OCP MANAGED -->")) {
 		return plan, errors.New("instructions contain reserved OCP block markers")
 	}
 	next.Guide = guideBlock(rendered.Guide)
 	guide = append(guide, next.Guide...)
-	if len(old.Guide) > 0 || len(next.Guide) > 0 {
+	if len(conflicts.Conflicts) == 0 && (len(old.Guide) > 0 || len(next.Guide) > 0) {
 		if err = add("guide", guide, len(guide) > 0 || next.GuideOriginalExists, 0o600); err != nil {
 			return plan, err
 		}
 	}
 	if harness == "claude" {
-		if plan.MCP, next.MCP, plan.Warnings, err = planClaudeMCP(p, old.MCP, rendered.MCP); err != nil {
+		if plan.MCP, next.MCP, plan.Warnings, err = planClaudeMCP(p, old.MCP, rendered.MCP, conflicts); err != nil {
 			return plan, err
 		}
+	}
+	if len(conflicts.Conflicts) > 0 {
+		return plan, conflicts
 	}
 	stateData, err := json.MarshalIndent(next, "", "  ")
 	if err != nil {
@@ -595,6 +643,18 @@ func planNative(p Paths, harness, profile string, rendered NativeProfile, reset 
 		return plan, err
 	}
 	return plan, nil
+}
+
+// collisionMessage names a hand-made file OCP would overwrite. Files of one
+// skill share a message, so a differing skill is reported once.
+func collisionMessage(path, rel string) string {
+	if parts := strings.Split(rel, "/"); parts[0] == "skills" {
+		for range parts[2:] {
+			path = filepath.Dir(path)
+		}
+		return fmt.Sprintf("skill %s already exists and is not owned by OCP; remove it or make it identical", path)
+	}
+	return fmt.Sprintf("%s already exists and is not owned by OCP; remove it or make it identical", path)
 }
 
 func nativeHash(data []byte) string { return fmt.Sprintf("%x", sha256.Sum256(data)) }

@@ -75,7 +75,8 @@ func emptyValue(v any) bool {
 // owns that the user removed is reinstalled if still wanted and otherwise
 // forgotten; one the user changed blocks an update but is released (with a
 // warning) when no longer wanted, so reset always works.
-func planClaudeMCP(p Paths, owned map[string]nativeMCP, desired map[string]any) ([]nativeMCPOp, map[string]nativeMCP, []string, error) {
+// What blocks the update is added to conflicts.
+func planClaudeMCP(p Paths, owned map[string]nativeMCP, desired map[string]any, conflicts *ConflictError) ([]nativeMCPOp, map[string]nativeMCP, []string, error) {
 	if len(owned) == 0 && len(desired) == 0 {
 		return nil, nil, nil, nil
 	}
@@ -110,9 +111,11 @@ func planClaudeMCP(p Paths, owned map[string]nativeMCP, desired map[string]any) 
 		if wanted {
 			switch {
 			case edited:
-				return nil, nil, nil, fmt.Errorf("Claude Code MCP server %q was changed outside OCP; remove it (claude mcp remove -s user %s) and OCP will install its own again", name, name)
+				conflicts.add("Claude Code MCP server %q was changed outside OCP; remove it (claude mcp remove -s user %s) and OCP will install its own again", name, name)
+				continue
 			case !wasOwned && curExists && !claudeEquivalent(cur, want):
-				return nil, nil, nil, fmt.Errorf("Claude Code MCP server %q already exists and is not owned by OCP; remove it (claude mcp remove -s user %s) or make it identical", name, name)
+				conflicts.add("Claude Code MCP server %q already exists and is not owned by OCP; remove it (claude mcp remove -s user %s) or make it identical", name, name)
+				continue
 			}
 			next[name] = nativeMCP{Installed: want, Original: base, OriginalExists: baseExists}
 			if !curExists || !claudeEquivalent(cur, want) {
@@ -136,7 +139,7 @@ func planClaudeMCP(p Paths, owned map[string]nativeMCP, desired map[string]any) 
 	}
 	if len(ops) > 0 {
 		if _, err := claudeCommand(); err != nil {
-			return nil, nil, nil, fmt.Errorf("changing Claude Code MCP servers needs the claude command: %w", err)
+			conflicts.add("changing Claude Code MCP servers needs the claude command: %v", err)
 		}
 	}
 	if len(next) == 0 {

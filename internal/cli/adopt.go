@@ -125,7 +125,9 @@ func adoptionConflicts(p ocp.Paths, dir string, harnesses []string) []string {
 		if err == nil {
 			_, err = ocp.PlanNativeInstall(p, h, profiles[0].Name, rendered)
 		}
-		if err != nil {
+		if found := conflictLines(h, err); found != nil {
+			out = append(out, found...)
+		} else if err != nil {
 			out = append(out, h+": "+err.Error())
 		}
 	}
