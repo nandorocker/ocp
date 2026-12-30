@@ -65,6 +65,10 @@ Mappings also work in `agents.<name>.config.model`, native `config.agent.<name>.
 
 Model compatibility covers representation, not account access, model availability, or equivalent capabilities. Native user/project/managed configuration precedence still applies.
 
+## Limiting entries to a harness
+
+Every entry reaches every enabled harness that can represent it. `only: {harness: claude}` on an instruction file, skill, agent or MCP server limits it to the harnesses named. A limited entry causes no "skipped" warning in the others. See [Limiting one entry](../README.md#limiting-one-entry).
+
 ## Applying
 
 - `ocp apply` installs the setup into every enabled harness, or only those named with `--harness`.

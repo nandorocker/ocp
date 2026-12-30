@@ -79,6 +79,18 @@ func srcKey(s string) string {
 	return "src.repo"
 }
 
+// limits renders where an entry goes when it does not go everywhere.
+func (r *R) limits(e Entry) string {
+	var parts []string
+	if e.Machine != "" {
+		parts = append(parts, r.machine(e.Machine))
+	}
+	if e.Harness != "" {
+		parts = append(parts, r.st("harness", e.Harness))
+	}
+	return strings.Join(parts, r.glyph(" · ", " / "))
+}
+
 type row struct {
 	Entry
 	count bool // the name is a number of skills
@@ -89,7 +101,7 @@ func collapse(es []Entry) []row {
 	count := map[Entry]int{}
 	var order []Entry
 	for _, e := range es {
-		k := Entry{Source: e.Source, Machine: e.Machine}
+		k := Entry{Source: e.Source, Machine: e.Machine, Harness: e.Harness}
 		if count[k] == 0 {
 			order = append(order, k)
 		}
@@ -136,12 +148,13 @@ func (r *R) table(kind string, es []Entry) {
 			name = r.st("count", name)
 		}
 		src := x.Source
-		if x.Machine != "" || x.Override {
+		limits := r.limits(x.Entry)
+		if limits != "" || x.Override {
 			src = pad(src, sw) // align only when another column follows
 		}
 		line := "  " + name + "  " + r.st(srcKey(x.Source), src)
-		if x.Machine != "" {
-			line += "  " + r.machine(x.Machine)
+		if limits != "" {
+			line += "  " + limits
 		}
 		if x.Override {
 			r.sawOverride = true

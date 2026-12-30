@@ -21,6 +21,9 @@ var theme = map[string]string{
 	"machine":         "35",   // machine name, always purple
 	"machine.current": "1;35", // the machine you are on: same purple, bold
 
+	// harnesses an entry is limited to
+	"harness": "36",
+
 	// what an entry is
 	"src.repo":   "",   // git repo, e.g. anthropics/skills (git is the default, unlabeled)
 	"src.local":  "33", // local

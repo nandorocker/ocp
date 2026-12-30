@@ -93,10 +93,10 @@ func (r *Runner) refreshHarnesses(p ocp.Paths, s *ocp.State, d *config.Document,
 	for _, h := range targets {
 		var err error
 		if h == "opencode" {
-			err = ocp.ValidateOpenCode(s.Source, setup)
+			err = ocp.ValidateOpenCode(s.Source, setup.For(h))
 		} else {
 			// Check compatibility before Git skill materialization.
-			withoutSkills := setup
+			withoutSkills := setup.For(h)
 			withoutSkills.Skills = nil
 			_, err = ocp.PrepareNative(s.Source, withoutSkills, h, s.Machine, nil)
 		}
@@ -133,7 +133,7 @@ func (r *Runner) refreshHarnesses(p ocp.Paths, s *ocp.State, d *config.Document,
 	for i := range selected {
 		item := &selected[i]
 		if item.harness == "opencode" {
-			item.openCode, err = ocp.PrepareOpenCodeInstall(p, s.Source, setup, provider, *s, o.force)
+			item.openCode, err = ocp.PrepareOpenCodeInstall(p, s.Source, setup.For(item.harness), provider, *s, o.force)
 			if d := new(ocp.DriftError); errors.As(err, &d) {
 				conflicts = append(conflicts, "opencode: "+d.Error()+"; move the edits into the source, then rerun with --force")
 				continue
@@ -144,7 +144,7 @@ func (r *Runner) refreshHarnesses(p ocp.Paths, s *ocp.State, d *config.Document,
 			defer item.openCode.Close()
 			continue
 		}
-		item.rendered, err = ocp.PrepareNative(s.Source, setup, item.harness, s.Machine, provider)
+		item.rendered, err = ocp.PrepareNative(s.Source, setup.For(item.harness), item.harness, s.Machine, provider)
 		if err != nil {
 			if explicit {
 				return fmt.Errorf("%s: %w", item.harness, err)

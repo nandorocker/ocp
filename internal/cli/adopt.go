@@ -118,7 +118,7 @@ func adoptionConflicts(p ocp.Paths, dir string, harnesses []string) []string {
 		if h == "opencode" {
 			continue
 		}
-		rendered, err := ocp.PrepareNative(dir, setup, h, "", nil)
+		rendered, err := ocp.PrepareNative(dir, setup.For(h), h, "", nil)
 		if err == nil {
 			_, err = ocp.PlanNativeInstall(p, h, rendered)
 		}
@@ -142,7 +142,7 @@ func loadAdoptSource(s *ocp.State, out *ocp.AdoptSource) error {
 	if err != nil {
 		return err
 	}
-	setup := doc.Resolve("")
+	setup := doc.Shared()
 	for _, sk := range setup.DisabledSkills {
 		out.Skills[sk.Name()] = true
 	}

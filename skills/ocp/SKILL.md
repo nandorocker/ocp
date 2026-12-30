@@ -33,13 +33,24 @@ ocp show                 # the same, readable, with its context cost
 |---|---|
 | every machine | the top level of `ocp.yaml` |
 | one machine only | `machines: { <machine>: {...} }` in `ocp.yaml` |
-| one harness only | see Models and Providers below; other entries reach every harness |
+| one harness only | `only: {harness: claude}` on the entry (see below) |
+| one harness on one machine | the same `only:`, inside that machine's overlay |
 
 A machine overlay only takes effect on that machine. Applying it anywhere else changes nothing; `ocp show` lists it with its machine name, which confirms the change.
 
 The top level and machine overlays both accept `config`, `claude`, `codex`, `instructions`, `skills`, `plugins`, `agents` and `disabled` (names of skills or plugins to switch off). Unknown keys are errors.
 
 Older sources had profiles (`profiles/`, `extends`, `hosts`). OCP now refuses them. Move what is still used into `ocp.yaml` as the table shows. Ask the user before dropping a profile's content.
+
+**Limits.** `only:` takes `harness`, `machine` or both, each with one name or a list. A plain list entry becomes a mapping to carry it:
+
+```yaml
+instructions: [{file: guides/claude.md, only: {harness: claude}}]
+skills: [{skill: stop-slop, only: {harness: [claude, codex]}}]
+plugins: [{plugin: notify.ts, only: {machine: windy}}]      # OpenCode only, so no harness
+agents: {reviewer: {file: agents/reviewer.md, only: {harness: claude}}}
+config: {mcp: {servers: {figma: {type: remote, url: "http://127.0.0.1:9300/mcp", only: {harness: codex}}}}}
+```
 
 **Skills.** These are listed by name. Folder names do not enable anything.
 
