@@ -12,7 +12,8 @@ install: build
 	@if [ ! -d "$(BINDIR)" ]; then \
 		mkdir -p "$(BINDIR)"; \
 	fi
-	@cp "$(TARGET)" "$(BINDIR)/$(TARGET)"
+	@cp "$(TARGET)" "$(BINDIR)/.$(TARGET).new"
+	@mv -f "$(BINDIR)/.$(TARGET).new" "$(BINDIR)/$(TARGET)" # works while ocp panel is running
 	@if ! echo "$$PATH" | grep -qF "$(BINDIR)"; then \
 		echo "Warning: $(BINDIR) is not on PATH."; \
 		echo "Add 'export PATH=\"$(BINDIR):$$PATH\"' to your shell profile."; \
