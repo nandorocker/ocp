@@ -186,6 +186,9 @@ func Render(o RenderOptions) (RenderResult, error) {
 			return RenderResult{}, &DriftError{Paths: paths}
 		}
 	}
+	if err := keepOwnFiles(o.Paths, filepath.Join(tmp, setupDir)); err != nil {
+		return RenderResult{}, err
+	}
 	release := filepath.Join(o.Paths.Releases, fmt.Sprintf("%d", time.Now().UnixNano()))
 	if err := os.Rename(tmp, release); err != nil {
 		return RenderResult{}, err
@@ -704,6 +707,50 @@ func writeManifest(root string) error {
 	b, _ := json.MarshalIndent(m, "", "  ")
 	return atomicFile(filepath.Join(root, manifestName), append(b, '\n'), 0o600)
 }
+
+// keepOwnFiles copies what OpenCode saved in its configuration folder, such as
+// cli.json (display settings) and service.json (its server password), into a
+// new release. The manifest does not list those files, so they are never drift.
+func keepOwnFiles(p Paths, dest string) error {
+	if managedTarget(p, p.OpenCode) == "" {
+		return nil
+	}
+	b, err := os.ReadFile(filepath.Join(p.OpenCode, manifestName))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var m manifest
+	if err := json.Unmarshal(b, &m); err != nil {
+		return fmt.Errorf("invalid OpenCode manifest: %w", err)
+	}
+	entries, err := os.ReadDir(p.OpenCode)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if _, ours := m.Files[e.Name()]; ours || !e.Type().IsRegular() || e.Name() == manifestName {
+			continue
+		}
+		to := filepath.Join(dest, e.Name())
+		if _, err := os.Lstat(to); err == nil {
+			continue
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		data, err := os.ReadFile(filepath.Join(p.OpenCode, e.Name()))
+		if err != nil {
+			return err
+		}
+		if err := atomicFile(to, data, 0o600); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func drift(p Paths) ([]string, error) {
 	target, err := os.Readlink(p.Current)
 	if errors.Is(err, os.ErrNotExist) {

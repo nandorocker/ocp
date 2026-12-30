@@ -176,6 +176,9 @@ func ApplyOpenCodeInstall(plan *OpenCodeInstallPlan) error {
 	if err := copyTree(stage, plan.temp); err != nil {
 		return err
 	}
+	if err := keepOwnFiles(p, filepath.Join(stage, setupDir)); err != nil {
+		return err
+	}
 	release := filepath.Join(p.Releases, fmt.Sprintf("%d", time.Now().UnixNano()))
 	if err := os.Rename(stage, release); err != nil {
 		return err

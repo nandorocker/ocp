@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/nando/ocp/internal/config"
 )
 
 func testPaths(t *testing.T) Paths {
@@ -575,4 +577,55 @@ func TestRenderAppliesMachineOverlay(t *testing.T) {
 	if native["model"] != "windy-model" {
 		t.Fatalf("model = %#v", native["model"])
 	}
+}
+
+func TestApplyKeepsFilesOpenCodeSavedItself(t *testing.T) {
+	p := testPaths(t)
+	src := source(t, "version: 1\nconfig:\n  model: one\n")
+	render(t, p, src, false)
+	state := State{Source: src}
+	if err := TakeOver(p, state); err != nil {
+		t.Fatal(err)
+	}
+	own := filepath.Join(p.OpenCode, "cli.json")
+	if err := os.WriteFile(own, []byte("mine"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	check := func(model string) {
+		t.Helper()
+		if b, err := os.ReadFile(own); err != nil || string(b) != "mine" {
+			t.Fatalf("cli.json = %q, %v", b, err)
+		}
+		if b, err := os.ReadFile(filepath.Join(p.OpenCode, "opencode.json")); err != nil || !strings.Contains(string(b), model) {
+			t.Fatalf("opencode.json = %s, %v", b, err)
+		}
+		if paths, err := drift(p); err != nil || len(paths) != 0 {
+			t.Fatalf("drift = %v, %v", paths, err)
+		}
+	}
+
+	write := func(text string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(src, "ocp.yaml"), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("version: 1\nconfig:\n  model: two\n")
+	render(t, p, src, false)
+	check("two")
+
+	write("version: 1\nconfig:\n  model: three\n")
+	doc, err := config.Load(filepath.Join(src, "ocp.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := PrepareOpenCodeInstall(p, src, doc.Resolve("").For("opencode"), nil, state, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer plan.Close()
+	if err := ApplyOpenCodeInstall(plan); err != nil {
+		t.Fatal(err)
+	}
+	check("three")
 }
