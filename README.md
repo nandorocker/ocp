@@ -107,7 +107,7 @@ machines:
             command: [npx, -y, "@playwright/mcp@latest"]
 ```
 
-A `machines.<name>` overlay is merged on top of the shared setup on that machine only. It accepts the same keys as the root. On the machine named `windy`, OCP also appends `hosts/windy.md` to the instructions if that file exists; no declaration is needed.
+A `machines.<name>` overlay is merged on top of the shared setup on that machine only. It accepts the same keys as the root. A `harnesses:` list there replaces the shared list, for a machine that has other harnesses. On the machine named `windy`, OCP also appends `hosts/windy.md` to the instructions if that file exists; no declaration is needed.
 
 ### Limiting one entry
 
