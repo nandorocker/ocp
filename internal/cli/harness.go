@@ -186,6 +186,9 @@ func (r *Runner) refreshHarnesses(p ocp.Paths, s *ocp.State, d *config.Document,
 			}
 		}
 	}
+	if !o.preview {
+		r.warnings = append([]string{}, skipped...)
+	}
 	for _, item := range selected {
 		if item.skip {
 			continue
@@ -218,6 +221,7 @@ func (r *Runner) refreshHarnesses(p ocp.Paths, s *ocp.State, d *config.Document,
 		}
 		fmt.Fprintf(r.Out, "%s: applied\n", item.harness)
 		for _, warning := range append(item.rendered.Warnings, item.plan.Warnings...) {
+			r.warnings = append(r.warnings, warning)
 			r.c.Warning(warning)
 		}
 	}

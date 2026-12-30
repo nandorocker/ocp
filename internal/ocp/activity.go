@@ -17,6 +17,8 @@ type Activity struct {
 	Applied   string    `json:"applied,omitempty"`
 	AppliedAt time.Time `json:"applied_at"`
 	Version   string    `json:"version,omitempty"`
+	// Warnings is what the harnesses could not take when it was applied.
+	Warnings []string `json:"warnings,omitempty"`
 	// Failures counts failed automatic runs in a row. Told is the problem
 	// the user was last told about, so it is reported once.
 	Failures int    `json:"failures,omitempty"`

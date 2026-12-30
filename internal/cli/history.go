@@ -119,12 +119,7 @@ func (r *Runner) undoLocked(p ocp.Paths, s *ocp.State, id string, preview bool) 
 		return err
 	}
 	fmt.Fprintf(r.Out, "Undid %s: %s\n", c.ID[:8], c.Subject)
-	if repository.HasUpstream(source) {
-		_, err = r.syncLocked(p, s, syncOptions{})
-	} else {
-		err = r.applyLocked(p, s, harnessOptions{})
-	}
-	if err != nil {
+	if err := r.publish(p, s); err != nil {
 		return fmt.Errorf("the source is changed back, but it could not be applied: %w", err)
 	}
 	return nil
