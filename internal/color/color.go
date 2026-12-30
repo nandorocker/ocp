@@ -23,11 +23,9 @@ const (
 	// Styles used by structured views such as `ocp show`. Basic ANSI only, so
 	// they follow the terminal theme.
 	ANSIRed         = ansiRed
-	ANSIBlue        = "\033[34m"
 	ANSIBold        = "\033[1m"
 	ANSIBoldDim     = "\033[1;2m"
 	ANSIBoldGreen   = "\033[1;32m"
-	ANSIDimItalic   = "\033[2;3m"
 	ANSIBoldMagenta = "\033[1;35m"
 )
 
@@ -87,22 +85,6 @@ func (c *Writer) Style(code, text string) string {
 // it to choose between Unicode glyphs and plain ASCII.
 func (c *Writer) Styled() bool {
 	return c != nil && colorAllowed(isTerminal(c.Out))
-}
-
-// Width returns the columns available on Out: the terminal size when Out is a
-// terminal, otherwise COLUMNS, otherwise 80.
-func (c *Writer) Width() int {
-	if c != nil {
-		if f, ok := c.Out.(*os.File); ok {
-			if w, _, err := term.GetSize(int(f.Fd())); err == nil && w > 0 {
-				return w
-			}
-		}
-	}
-	if n, err := strconv.Atoi(os.Getenv("COLUMNS")); err == nil && n > 0 {
-		return n
-	}
-	return 80
 }
 
 // Check writes a success indicator to Out.

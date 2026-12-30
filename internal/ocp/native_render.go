@@ -14,10 +14,10 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// NativeProfile is a validated installation plan; preparing it does not write files.
+// NativeSetup is a validated installation plan; preparing it does not write files.
 // Files are relative to the native configuration directory. Skills point to
 // canonical source directories which the installer must snapshot with copyTree.
-type NativeProfile struct {
+type NativeSetup struct {
 	Settings map[string]any
 	Files    map[string][]byte
 	Skills   map[string]string
@@ -57,25 +57,25 @@ func nativeModelFor(value any, harness string) (model, warning string, err error
 	return model, "", nil
 }
 
-// PrepareNativeProfile translates only settings whose native meaning is known.
+// PrepareNative translates only settings whose native meaning is known.
 // What the harness cannot represent is left out whole, with a warning. Invalid
 // or unsafe source content is an error.
-func PrepareNativeProfile(source string, p config.Profile, harness, machine string, provider SkillProvider) (NativeProfile, error) {
-	out := NativeProfile{Settings: map[string]any{}, Files: map[string][]byte{}, Skills: map[string]string{}}
+func PrepareNative(source string, p config.Setup, harness, machine string, provider SkillProvider) (NativeSetup, error) {
+	out := NativeSetup{Settings: map[string]any{}, Files: map[string][]byte{}, Skills: map[string]string{}}
 	if harness != "claude" && harness != "codex" {
-		return NativeProfile{}, fmt.Errorf("unsupported native harness %q", harness)
+		return NativeSetup{}, fmt.Errorf("unsupported native harness %q", harness)
 	}
 	source, err := filepath.Abs(source)
 	if err != nil {
-		return NativeProfile{}, err
+		return NativeSetup{}, err
 	}
 	source, err = filepath.EvalSymlinks(source)
 	if err != nil {
-		return NativeProfile{}, err
+		return NativeSetup{}, err
 	}
 	if machine != "" {
 		if err := config.ValidMachineName(machine); err != nil {
-			return NativeProfile{}, err
+			return NativeSetup{}, err
 		}
 	}
 	for _, key := range nativeKeys(p.Config) {
@@ -84,7 +84,7 @@ func PrepareNativeProfile(source string, p config.Profile, harness, machine stri
 		case "model":
 			model, warning, err := nativeModelFor(value, harness)
 			if err != nil {
-				return NativeProfile{}, fmt.Errorf("config.model: %w", err)
+				return NativeSetup{}, fmt.Errorf("config.model: %w", err)
 			}
 			if warning != "" {
 				out.Warnings = append(out.Warnings, fmt.Sprintf("%s: kept its own model: %s", harness, warning))
@@ -105,12 +105,12 @@ func PrepareNativeProfile(source string, p config.Profile, harness, machine stri
 			}
 			effort, ok := value.(string)
 			if !ok {
-				return NativeProfile{}, fmt.Errorf("config.model_reasoning_effort must be a supported effort string")
+				return NativeSetup{}, fmt.Errorf("config.model_reasoning_effort must be a supported effort string")
 			}
 			switch effort {
 			case "minimal", "low", "medium", "high", "xhigh", "max", "ultra":
 			default:
-				return NativeProfile{}, fmt.Errorf("config.model_reasoning_effort must be a supported effort string")
+				return NativeSetup{}, fmt.Errorf("config.model_reasoning_effort must be a supported effort string")
 			}
 			out.Settings[key] = effort
 		default:
@@ -122,18 +122,15 @@ func PrepareNativeProfile(source string, p config.Profile, harness, machine stri
 		out.Warnings = append(out.Warnings, harness+": omitted OpenCode plugins")
 	}
 	out.Warnings = append(out.Warnings, disabledWarnings(p)...)
-	if len(p.FilesDirs) > 0 {
-		out.Warnings = append(out.Warnings, harness+": omitted the profile's files/ directory, which is rendered for OpenCode only")
-	}
 	servers, err := openCodeMCPServers(p.Config)
 	if err != nil {
-		return NativeProfile{}, err
+		return NativeSetup{}, err
 	}
 	for _, server := range servers {
 		if harness == "claude" {
 			native, warning, err := claudeMCPServer(server, source)
 			if err != nil {
-				return NativeProfile{}, err
+				return NativeSetup{}, err
 			}
 			if warning != "" {
 				out.Warnings = append(out.Warnings, "claude: "+warning)
@@ -147,7 +144,7 @@ func PrepareNativeProfile(source string, p config.Profile, harness, machine stri
 		}
 		native, warning, err := codexMCPServer(server, source)
 		if err != nil {
-			return NativeProfile{}, err
+			return NativeSetup{}, err
 		}
 		if warning != "" {
 			out.Warnings = append(out.Warnings, "codex: "+warning)
@@ -161,11 +158,11 @@ func PrepareNativeProfile(source string, p config.Profile, harness, machine stri
 		mcp[server.Name] = native
 	}
 	if err := mergeHarnessBlock(out.Settings, harness, p); err != nil {
-		return NativeProfile{}, err
+		return NativeSetup{}, err
 	}
 	if len(out.MCP) > 0 {
 		if _, err := claudeCommand(); err != nil {
-			return NativeProfile{}, fmt.Errorf("installing MCP servers into Claude Code needs the claude command: %w", err)
+			return NativeSetup{}, fmt.Errorf("installing MCP servers into Claude Code needs the claude command: %w", err)
 		}
 	}
 	baseAgents := map[string]any{}
@@ -173,7 +170,7 @@ func PrepareNativeProfile(source string, p config.Profile, harness, machine stri
 		var ok bool
 		baseAgents, ok = value.(map[string]any)
 		if !ok {
-			return NativeProfile{}, errors.New("config.agent must be an object")
+			return NativeSetup{}, errors.New("config.agent must be an object")
 		}
 	}
 	names := map[string]any{}
@@ -185,14 +182,14 @@ func PrepareNativeProfile(source string, p config.Profile, harness, machine stri
 	}
 	for _, name := range nativeKeys(names) {
 		if err := config.ValidMachineName(name); err != nil {
-			return NativeProfile{}, fmt.Errorf("agent: %w", err)
+			return NativeSetup{}, fmt.Errorf("agent: %w", err)
 		}
 		base := map[string]any{}
 		if value, exists := baseAgents[name]; exists {
 			var ok bool
 			base, ok = value.(map[string]any)
 			if !ok {
-				return NativeProfile{}, fmt.Errorf("config.agent.%s must be an object", name)
+				return NativeSetup{}, fmt.Errorf("config.agent.%s must be an object", name)
 			}
 		}
 		path, data, warning, err := nativeAgent(source, harness, name, base, p.Agents[name])
@@ -202,7 +199,7 @@ func PrepareNativeProfile(source string, p config.Profile, harness, machine stri
 			continue
 		}
 		if err != nil {
-			return NativeProfile{}, fmt.Errorf("agent %q: %w", name, err)
+			return NativeSetup{}, fmt.Errorf("agent %q: %w", name, err)
 		}
 		if warning != "" {
 			out.Warnings = append(out.Warnings, fmt.Sprintf("%s: agent %q uses the default model: %s", harness, name, warning))
@@ -219,7 +216,7 @@ func PrepareNativeProfile(source string, p config.Profile, harness, machine stri
 			if machine != "" && name == filepath.Join("hosts", machine+".md") && errors.Is(err, os.ErrNotExist) {
 				continue
 			}
-			return NativeProfile{}, fmt.Errorf("instruction %q: %w", name, err)
+			return NativeSetup{}, fmt.Errorf("instruction %q: %w", name, err)
 		}
 		out.Guide = append(out.Guide, data...)
 		if len(data) > 0 && data[len(data)-1] != '\n' {
@@ -230,18 +227,18 @@ func PrepareNativeProfile(source string, p config.Profile, harness, machine stri
 		var path string
 		if isGit(skill.Source) {
 			if provider == nil {
-				return NativeProfile{}, fmt.Errorf("Git skill %q requires a SkillProvider", skill.Source)
+				return NativeSetup{}, fmt.Errorf("Git skill %q requires a SkillProvider", skill.Source)
 			}
 			path, err = provider.SkillDir(skill)
 		} else {
 			path, err = localSourcePath(source, "skills", skill.Source)
 		}
 		if err != nil {
-			return NativeProfile{}, fmt.Errorf("skill %q: %w", skill.Source, err)
+			return NativeSetup{}, fmt.Errorf("skill %q: %w", skill.Source, err)
 		}
 		path, err = filepath.Abs(path)
 		if err != nil {
-			return NativeProfile{}, err
+			return NativeSetup{}, err
 		}
 		// Match copyTree's rejection of symlinks/special files without copying.
 		var skip unsupportedError
@@ -249,11 +246,11 @@ func PrepareNativeProfile(source string, p config.Profile, harness, machine stri
 			out.Warnings = append(out.Warnings, fmt.Sprintf("%s: skipped skill %q: %s", harness, filepath.Base(path), skip.reason))
 			continue
 		} else if err != nil {
-			return NativeProfile{}, fmt.Errorf("skill %q: %w", skill.Source, err)
+			return NativeSetup{}, fmt.Errorf("skill %q: %w", skill.Source, err)
 		}
 		base := filepath.Base(path)
 		if base == "." || base == string(filepath.Separator) || out.Skills[base] != "" {
-			return NativeProfile{}, fmt.Errorf("skill destination collision: %q", base)
+			return NativeSetup{}, fmt.Errorf("skill destination collision: %q", base)
 		}
 		out.Skills[base] = path
 	}

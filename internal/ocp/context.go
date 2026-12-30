@@ -12,14 +12,14 @@ import (
 	"github.com/nando/ocp/internal/config"
 )
 
-// ContextPart is one contributor to a profile's always-loaded context.
+// ContextPart is one contributor to a setup's always-loaded context.
 type ContextPart struct {
 	Kind   string `json:"kind"` // instructions, skills, agents
 	Count  int    `json:"count,omitempty"`
 	Tokens int    `json:"tokens"`
 }
 
-// ContextEstimate approximates what a profile loads before the first prompt.
+// ContextEstimate approximates what a setup loads before the first prompt.
 // Tokens are characters divided by four: a deliberately simple, documented
 // heuristic, not any one model's tokenizer.
 type ContextEstimate struct {
@@ -60,9 +60,9 @@ func readSkillFile(path string) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(f, maxSkillFile))
 }
 
-// EstimateContext measures a resolved profile from its source files. It
+// EstimateContext measures a resolved setup from its source files. It
 // reads only; a Git skill without a cached checkout is listed as unmeasured.
-func EstimateContext(source string, p config.Profile, machine string, provider SkillProvider) (ContextEstimate, error) {
+func EstimateContext(source string, p config.Setup, machine string, provider SkillProvider) (ContextEstimate, error) {
 	est := ContextEstimate{Parts: []ContextPart{}}
 	chars := 0
 	names := append([]string(nil), p.Instructions...)

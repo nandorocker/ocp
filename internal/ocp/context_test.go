@@ -15,7 +15,7 @@ func TestEstimateContextMeasuresAlwaysLoadedParts(t *testing.T) {
 	nativeFixture(t, source, "hosts/windy.md", strings.Repeat("h", 40))
 	nativeFixture(t, source, "skills/one/SKILL.md", "---\nname: one\ndescription: "+strings.Repeat("d", 92)+"\n---\n"+strings.Repeat("b", 800))
 	nativeFixture(t, source, "agents/rev.md", "---\ndescription: "+strings.Repeat("r", 33)+"\n---\nBody")
-	p := config.Profile{
+	p := config.Setup{
 		Instructions: []string{"AGENTS.md"},
 		Skills:       []config.Skill{{Source: "one"}, {Source: "https://example.test/org/remote"}},
 		Agents:       map[string]config.Agent{"rev": {File: "agents/rev.md"}, "cfg": {Config: map[string]any{"description": "c"}}},
@@ -69,7 +69,7 @@ func TestEstimateContextRefusesSymlinkedSkillFileAndCountsNativeAgents(t *testin
 	if err := os.Symlink(filepath.Join(source, "secret.txt"), filepath.Join(source, "skills", "evil", "SKILL.md")); err != nil {
 		t.Fatal(err)
 	}
-	p := config.Profile{
+	p := config.Setup{
 		Skills: []config.Skill{{Source: "evil"}},
 		Config: map[string]any{"agent": map[string]any{
 			"helper": map[string]any{"description": "helps"},
@@ -86,7 +86,7 @@ func TestEstimateContextRefusesSymlinkedSkillFileAndCountsNativeAgents(t *testin
 	if len(est.Parts) != 1 || est.Parts[0] != (ContextPart{Kind: "agents", Count: 1, Tokens: 4}) {
 		t.Fatalf("native agents = %#v", est.Parts)
 	}
-	empty, _ := EstimateContext(source, config.Profile{}, "", nil)
+	empty, _ := EstimateContext(source, config.Setup{}, "", nil)
 	if empty.Parts == nil {
 		t.Fatal("parts must be an empty list, not null, in JSON")
 	}

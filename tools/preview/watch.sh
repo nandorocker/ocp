@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Live terminal preview for CLI output design.
 # Usage: tools/preview/watch.sh [scenario ...]
-# Scenarios: overview router mixed lab apple notices plain all (default: all)
+# Scenarios: setup many notices plain all (default: all)
 # Re-renders whenever a .go file in this folder changes. Uses inotifywait on
 # Linux; falls back to polling (macOS, or when inotify-tools is missing).
 cd "$(dirname "$0")" || exit 1

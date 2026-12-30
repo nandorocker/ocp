@@ -11,8 +11,8 @@ import (
 
 // TakeOver preserves an existing OpenCode configuration and installs the managed link.
 // state.Source must be the canonical, absolute OCP source location.
-func TakeOver(p Paths, profile string, state State) error {
-	if err := profileExists(p, profile); err != nil {
+func TakeOver(p Paths, state State) error {
+	if err := currentExists(p); err != nil {
 		return err
 	}
 	if state.Version == 0 {
@@ -22,8 +22,8 @@ func TakeOver(p Paths, profile string, state State) error {
 		return errors.New("takeover state requires an absolute source")
 	}
 	if info, err := os.Lstat(p.OpenCode); err == nil {
-		if managedTarget(p, p.OpenCode) != "" { // A resumed setup or a normal profile update.
-			if err := Activate(p, profile); err != nil {
+		if managedTarget(p, p.OpenCode) != "" { // A resumed setup or a normal update.
+			if err := Activate(p); err != nil {
 				return err
 			}
 			return SaveState(p, state)
@@ -48,69 +48,26 @@ func TakeOver(p Paths, profile string, state State) error {
 			return err
 		}
 	}
-	if err := replaceSymlink(p.OpenCode, filepath.Join(p.Current, profile)); err != nil {
+	if err := replaceSymlink(p.OpenCode, currentDir(p)); err != nil {
 		return err
 	}
 	return SaveState(p, state)
 }
 
-// Activate atomically changes only an existing OCP-managed OpenCode link.
-func Activate(p Paths, profile string) error {
-	if err := profileExists(p, profile); err != nil {
+// Activate atomically points an existing OCP-managed OpenCode link at the
+// current release. A link to a profile of an older OCP moves over the same way.
+func Activate(p Paths) error {
+	if err := currentExists(p); err != nil {
 		return err
 	}
-	if managedTarget(p, p.OpenCode) == "" {
+	if !OpenCodeInstalled(p) {
 		return errors.New("OpenCode configuration is not managed by OCP")
 	}
-	return replaceSymlink(p.OpenCode, filepath.Join(p.Current, profile))
+	return replaceSymlink(p.OpenCode, currentDir(p))
 }
 
-// ActiveProfile returns the profile named by the managed OpenCode symlink.
-func ActiveProfile(p Paths) (string, error) {
-	target := managedTarget(p, p.OpenCode)
-	if target == "" {
-		return "", nil
-	}
-	if name := pinnedProfile(p, target); name != "" {
-		return name, nil
-	}
-	rel, err := filepath.Rel(p.Current, target)
-	if err != nil || rel == "." || strings.Contains(rel, string(filepath.Separator)) {
-		return "", nil
-	}
-	return rel, nil
-}
-
-// FallbackResult describes what ApplyFallback did after a new release is published.
-type FallbackResult struct {
-	Active   string
-	FellBack bool
-	NoActive bool
-}
-
-// ApplyFallback retains active when present, otherwise chooses default only. It never
-// takes over a user-owned OpenCode path.
-func ApplyFallback(p Paths, previous string) (FallbackResult, error) {
-	if managedTarget(p, p.OpenCode) == "" {
-		return FallbackResult{NoActive: true}, nil
-	}
-	if previous != "" && profileExists(p, previous) == nil {
-		if err := Activate(p, previous); err != nil {
-			return FallbackResult{}, err
-		}
-		return FallbackResult{Active: previous}, nil
-	}
-	if profileExists(p, "default") == nil {
-		if err := Activate(p, "default"); err != nil {
-			return FallbackResult{}, err
-		}
-		return FallbackResult{Active: "default", FellBack: true}, nil
-	}
-	if err := os.Remove(p.OpenCode); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return FallbackResult{}, err
-	}
-	return FallbackResult{NoActive: true}, nil
-}
+// OpenCodeInstalled reports whether OpenCode runs the setup OCP rendered.
+func OpenCodeInstalled(p Paths) bool { return managedTarget(p, p.OpenCode) != "" }
 
 // Reset detaches OCP and restores the preserved original. It returns the remaining
 // canonical source location for caller reporting.
@@ -160,27 +117,20 @@ func Reset(p Paths, force bool) (string, error) {
 	return state.Source, nil
 }
 
-// RunConfigPath returns the active OpenCode configuration directory for a run.
-func RunConfigPath(p Paths, profile string) (string, error) {
-	if err := profileExists(p, profile); err != nil {
-		return "", err
-	}
-	return filepath.Join(p.Current, profile), nil
-}
+// setupDir is the directory of a release that holds the rendered setup. The
+// name dates from when a release held one directory per profile; keeping it
+// lets older installations update in place.
+const setupDir = "default"
 
-// ConfigPath is the configuration directory to pass to a one-off OpenCode run.
-func ConfigPath(p Paths, profile string) (string, error) { return RunConfigPath(p, profile) }
+func currentDir(p Paths) string { return filepath.Join(p.Current, setupDir) }
 
-func profileExists(p Paths, profile string) error {
-	if profile == "" || profile == "." || profile == ".." || filepath.Base(profile) != profile {
-		return fmt.Errorf("invalid profile %q", profile)
-	}
-	info, err := os.Stat(filepath.Join(p.Current, profile))
+func currentExists(p Paths) error {
+	info, err := os.Stat(currentDir(p))
 	if err != nil {
-		return fmt.Errorf("profile %q: %w", profile, err)
+		return fmt.Errorf("rendered setup: %w", err)
 	}
 	if !info.IsDir() {
-		return fmt.Errorf("profile %q is not a directory", profile)
+		return fmt.Errorf("rendered setup %s is not a directory", currentDir(p))
 	}
 	return nil
 }
@@ -196,7 +146,7 @@ func managedTarget(p Paths, link string) string {
 	if !filepath.IsAbs(target) {
 		target = filepath.Clean(filepath.Join(filepath.Dir(link), target))
 	}
-	if pinnedProfile(p, target) != "" {
+	if pinnedDir(p, target) != "" {
 		return target
 	}
 	rel, err := filepath.Rel(p.Current, target)

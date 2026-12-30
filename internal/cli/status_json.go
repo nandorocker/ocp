@@ -14,14 +14,14 @@ func configureStatus(f *flag.FlagSet, asJSON *bool) {
 }
 
 type statusDoc struct {
-	Source     string            `json:"source"`
-	ConfigFile string            `json:"config_file"`
-	AutoCommit bool              `json:"auto_commit"`
-	Machine    string            `json:"machine,omitempty"`
-	Harnesses  []string          `json:"harnesses"`
-	Active     map[string]string `json:"active"`
-	Profiles   []string          `json:"profiles"`
-	Error      string            `json:"error,omitempty"`
+	Source     string `json:"source"`
+	ConfigFile string `json:"config_file"`
+	AutoCommit bool   `json:"auto_commit"`
+	Machine    string `json:"machine,omitempty"`
+	// Harnesses are the enabled ones; Installed those that run OCP's setup.
+	Harnesses []string `json:"harnesses"`
+	Installed []string `json:"installed"`
+	Error     string   `json:"error,omitempty"`
 }
 
 // statusJSON reports where the source lives and what each harness runs, so
@@ -32,26 +32,16 @@ func (r *Runner) statusJSON(p ocp.Paths, s *ocp.State) error {
 	if c, err := canonical(s.Source); err == nil {
 		source = c
 	}
-	out := statusDoc{Source: source, ConfigFile: filepath.Join(source, config.FileName), AutoCommit: s.AutoCommit, Machine: s.Machine, Harnesses: []string{"opencode"}, Active: map[string]string{}, Profiles: []string{}}
-	if active, err := ocp.ActiveProfile(p); err == nil && active != "" {
-		out.Active["opencode"] = active
-	}
-	for _, h := range []string{"claude", "codex"} {
-		if active, err := ocp.NativeActiveProfile(p, h); err == nil && active != "" {
-			out.Active[h] = active
+	out := statusDoc{Source: source, ConfigFile: filepath.Join(source, config.FileName), AutoCommit: s.AutoCommit, Machine: s.Machine, Harnesses: []string{"opencode"}, Installed: []string{}}
+	for _, h := range []string{"opencode", "claude", "codex"} {
+		if installed, err := harnessInstalled(p, h); err == nil && installed {
+			out.Installed = append(out.Installed, h)
 		}
 	}
 	if doc, err := sourceDocument(s); err != nil {
 		out.Error = err.Error()
 	} else {
 		out.Harnesses = doc.EnabledHarnesses()
-		if profiles, err := doc.ResolveFromDirForMachine(source, s.Machine); err != nil {
-			out.Error = err.Error()
-		} else {
-			for _, profile := range profiles {
-				out.Profiles = append(out.Profiles, profile.Name)
-			}
-		}
 	}
 	enc := json.NewEncoder(r.Out)
 	enc.SetIndent("", "  ")

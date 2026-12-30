@@ -41,7 +41,7 @@ func render(t *testing.T, p Paths, src string, force bool) RenderResult {
 	return r
 }
 
-func TestRenderActivateResetAndRunPath(t *testing.T) {
+func TestRenderTakeOverAndReset(t *testing.T) {
 	p := testPaths(t)
 	src := source(t, "version: 1\nconfig:\n  model: test\n")
 	render(t, p, src, false)
@@ -55,17 +55,13 @@ func TestRenderActivateResetAndRunPath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := TakeOver(p, "default", State{Source: abs, AutoCommit: true}); err != nil {
+	if err := TakeOver(p, State{Source: abs, AutoCommit: true}); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := ActiveProfile(p); got != "default" {
-		t.Fatalf("active = %q", got)
+	if !OpenCodeInstalled(p) {
+		t.Fatal("OpenCode does not run OCP's setup")
 	}
-	path, err := RunConfigPath(p, "default")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(filepath.Join(path, "opencode.json")); err != nil {
+	if _, err := os.Stat(filepath.Join(p.OpenCode, "opencode.json")); err != nil {
 		t.Fatal(err)
 	}
 	remaining, err := Reset(p, false)
@@ -77,17 +73,6 @@ func TestRenderActivateResetAndRunPath(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(p.OpenCode, "old")); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestRunConfigPathRejectsDotProfiles(t *testing.T) {
-	p := testPaths(t)
-	src := source(t, "version: 1\n")
-	render(t, p, src, false)
-	for _, profile := range []string{".", ".."} {
-		if _, err := RunConfigPath(p, profile); err == nil || !strings.Contains(err.Error(), "invalid profile") {
-			t.Fatalf("RunConfigPath(%q) error = %v", profile, err)
-		}
 	}
 }
 
@@ -252,7 +237,7 @@ agents:
 
 func TestRenderAgentAssignmentModelOverridesFrontmatterInGeneratedCopy(t *testing.T) {
 	p := testPaths(t)
-	src := source(t, "version: 1\nagents:\n  helper:\n    file: agents/helper.md\n    model: profile/model\n    config:\n      mode: subagent\n")
+	src := source(t, "version: 1\nagents:\n  helper:\n    file: agents/helper.md\n    model: setup/model\n    config:\n      mode: subagent\n")
 	path := filepath.Join(src, "agents", "helper.md")
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
@@ -275,7 +260,7 @@ func TestRenderAgentAssignmentModelOverridesFrontmatterInGeneratedCopy(t *testin
 	if _, exists := helper["model"]; exists {
 		t.Fatalf("frontmatter model competed with native config: %#v", helper)
 	}
-	if got, err := os.ReadFile(filepath.Join(root, "agents", "helper.md")); err != nil || !strings.Contains(string(got), "model: profile/model") || !strings.Contains(string(got), "description: helper") || !strings.Contains(string(got), "Help.") {
+	if got, err := os.ReadFile(filepath.Join(root, "agents", "helper.md")); err != nil || !strings.Contains(string(got), "model: setup/model") || !strings.Contains(string(got), "description: helper") || !strings.Contains(string(got), "Help.") {
 		t.Fatalf("agent Markdown = %q, %v", got, err)
 	}
 	if got, err := os.ReadFile(path); err != nil || string(got) != markdown {
@@ -287,12 +272,12 @@ func TestRenderAgentModelPrecedence(t *testing.T) {
 	for _, tc := range []struct {
 		name, agent, markdown, want string
 	}{
-		{"source over profile", "file: agents/helper.md\n", "---\nmodel: source/model\n---\nbody\n", "source/model"},
+		{"source over setup", "file: agents/helper.md\n", "---\nmodel: source/model\n---\nbody\n", "source/model"},
 		{"assignment without source", "file: agents/helper.md\n    model: assignment/model\n", "body\n", "assignment/model"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := testPaths(t)
-			src := source(t, "version: 1\nconfig:\n  model: profile/model\nagents:\n  helper:\n    "+tc.agent)
+			src := source(t, "version: 1\nconfig:\n  model: setup/model\nagents:\n  helper:\n    "+tc.agent)
 			path := filepath.Join(src, "agents", "helper.md")
 			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 				t.Fatal(err)
@@ -309,7 +294,7 @@ func TestRenderAgentModelPrecedence(t *testing.T) {
 			if err := json.Unmarshal(b, &native); err != nil {
 				t.Fatal(err)
 			}
-			if tc.name == "source over profile" {
+			if tc.name == "source over setup" {
 				if _, exists := native["agent"]; exists {
 					t.Fatalf("source model competed with JSON: %#v", native)
 				}
@@ -405,43 +390,36 @@ func TestDriftRefusalAndForce(t *testing.T) {
 	render(t, p, src, true)
 }
 
-func TestFallbackUsesDefaultOnly(t *testing.T) {
-	p := testPaths(t)
-	src := source(t, "version: 1\nprofiles:\n  default: {}\n  deep: {}\n")
-	render(t, p, src, false)
-	abs, _ := filepath.Abs(src)
-	if err := TakeOver(p, "deep", State{Source: abs}); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(src, "ocp.yaml"), []byte("version: 1\nprofiles:\n  default: {}\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	r := render(t, p, src, false)
-	if !r.Fallback.FellBack || r.Fallback.Active != "default" {
-		t.Fatalf("fallback = %#v", r.Fallback)
-	}
-	if got, _ := ActiveProfile(p); got != "default" {
-		t.Fatalf("active = %q", got)
-	}
-}
-
-func TestFallbackWithoutDefaultLeavesNoActiveProfile(t *testing.T) {
-	p := testPaths(t)
-	src := source(t, "version: 1\nprofiles:\n  deep: {}\n  lean: {}\n")
-	render(t, p, src, false)
-	abs, _ := filepath.Abs(src)
-	if err := TakeOver(p, "deep", State{Source: abs}); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(src, "ocp.yaml"), []byte("version: 1\nprofiles:\n  lean: {}\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	r := render(t, p, src, false)
-	if !r.Fallback.NoActive {
-		t.Fatalf("fallback = %#v", r.Fallback)
-	}
-	if _, err := os.Lstat(p.OpenCode); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("OpenCode path still active: %v", err)
+// An installation made while OCP had profiles may link OpenCode to any profile
+// of an old release, through "current" or pinned to the release.
+func TestRenderMovesAnOlderProfileInstallationOver(t *testing.T) {
+	for _, pinned := range []bool{false, true} {
+		p := testPaths(t)
+		old := filepath.Join(p.Releases, "1")
+		if err := os.MkdirAll(filepath.Join(old, "apple"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(old, "apple", manifestName), []byte(`{"files":{}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := replaceSymlink(p.Current, old); err != nil {
+			t.Fatal(err)
+		}
+		target := filepath.Join(p.Current, "apple")
+		if pinned {
+			target = filepath.Join(old, "apple")
+		}
+		if err := replaceSymlink(p.OpenCode, target); err != nil {
+			t.Fatal(err)
+		}
+		if !OpenCodeInstalled(p) {
+			t.Fatal("the old installation is not recognized")
+		}
+		render(t, p, source(t, "version: 1\nconfig:\n  model: new\n"), false)
+		b, err := os.ReadFile(filepath.Join(p.OpenCode, "opencode.json"))
+		if err != nil || !strings.Contains(string(b), `"new"`) {
+			t.Fatalf("pinned=%t: opencode.json = %q, %v", pinned, b, err)
+		}
 	}
 }
 
@@ -450,7 +428,7 @@ func TestResetLeavesExistingUserConfigWhenNoOriginalWasPreserved(t *testing.T) {
 	src := source(t, "version: 1\n")
 	render(t, p, src, false)
 	abs, _ := filepath.Abs(src)
-	if err := TakeOver(p, "default", State{Source: abs}); err != nil {
+	if err := TakeOver(p, State{Source: abs}); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Remove(p.OpenCode); err != nil {
@@ -498,7 +476,7 @@ func TestTakeOverRestoresOriginalWhenStateCannotBeSaved(t *testing.T) {
 	}
 	p.StateFile = filepath.Join(blockingParent, "state.json")
 	abs, _ := filepath.Abs(src)
-	if err := TakeOver(p, "default", State{Source: abs}); err == nil {
+	if err := TakeOver(p, State{Source: abs}); err == nil {
 		t.Fatal("TakeOver succeeded")
 	}
 	if _, err := os.Stat(filepath.Join(p.OpenCode, "original")); err != nil {
@@ -549,12 +527,8 @@ func TestRenderIncludesHostInstructionForMachine(t *testing.T) {
 	}
 	write("shared.md", "shared\n")
 	write(filepath.Join("hosts", "windy.md"), "windy\n")
-	r, err := Render(RenderOptions{Paths: p, Source: src, Machine: "windy"})
-	if err != nil {
+	if _, err := Render(RenderOptions{Paths: p, Source: src, Machine: "windy"}); err != nil {
 		t.Fatal(err)
-	}
-	if len(r.Profiles) != 1 {
-		t.Fatalf("profiles = %#v", r.Profiles)
 	}
 	b, err := os.ReadFile(filepath.Join(p.Current, "default", "AGENTS.md"))
 	if err != nil {
@@ -572,12 +546,8 @@ func TestRenderSkipsMissingHostInstruction(t *testing.T) {
 	if err := os.WriteFile(path, []byte("shared\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	r, err := Render(RenderOptions{Paths: p, Source: src, Machine: "cosmonaut"})
-	if err != nil {
+	if _, err := Render(RenderOptions{Paths: p, Source: src, Machine: "cosmonaut"}); err != nil {
 		t.Fatal(err)
-	}
-	if len(r.Profiles) != 1 {
-		t.Fatalf("profiles = %#v", r.Profiles)
 	}
 	b, err := os.ReadFile(filepath.Join(p.Current, "default", "AGENTS.md"))
 	if err != nil {
@@ -588,32 +558,13 @@ func TestRenderSkipsMissingHostInstruction(t *testing.T) {
 	}
 }
 
-func TestRenderFiltersProfilesByMachine(t *testing.T) {
-	p := testPaths(t)
-	src := source(t, "version: 1\nprofiles:\n  shared: {}\n  windy-only:\n    hosts: [windy]\n")
-	r, err := Render(RenderOptions{Paths: p, Source: src, Machine: "cosmonaut"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(r.Profiles) != 1 || r.Profiles[0] != "shared" {
-		t.Fatalf("profiles = %#v", r.Profiles)
-	}
-	if _, err := os.Stat(filepath.Join(p.Current, "windy-only")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("windy-only was rendered: %v", err)
-	}
-}
-
 func TestRenderAppliesMachineOverlay(t *testing.T) {
 	p := testPaths(t)
-	src := source(t, "version: 1\nprofiles:\n  hybrid:\n    config:\n      model: shared\n    machines:\n      windy:\n        config:\n          model: windy-model\n")
-	r, err := Render(RenderOptions{Paths: p, Source: src, Machine: "windy"})
-	if err != nil {
+	src := source(t, "version: 1\nconfig:\n  model: shared\nmachines:\n  windy:\n    config:\n      model: windy-model\n")
+	if _, err := Render(RenderOptions{Paths: p, Source: src, Machine: "windy"}); err != nil {
 		t.Fatal(err)
 	}
-	if len(r.Profiles) != 1 {
-		t.Fatalf("profiles = %#v", r.Profiles)
-	}
-	b, err := os.ReadFile(filepath.Join(p.Current, "hybrid", "opencode.json"))
+	b, err := os.ReadFile(filepath.Join(p.Current, "default", "opencode.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

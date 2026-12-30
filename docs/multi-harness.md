@@ -1,6 +1,6 @@
-# Multi-harness profiles
+# Multi-harness support
 
-OCP installs native configuration for OpenCode, Claude Code, and Codex. Launch each application normally. There is no new launcher or separate profile format.
+OCP installs native configuration for OpenCode, Claude Code, and Codex. Launch each application normally. There is no launcher.
 
 ## Destinations
 
@@ -11,19 +11,17 @@ version: 1
 harnesses: [opencode, claude, codex]
 ```
 
-The list must be non-empty and contain unique known names. It is not part of profile inheritance. Repeat `--harness` on `apply` or `use` to override the list for that invocation, including a destination not normally enabled:
+The list must be non-empty and contain unique known names. Repeat `--harness` on `apply` to override the list for that invocation, including a destination not normally enabled:
 
 ```sh
 ocp apply --harness claude --harness codex
-ocp use openai --harness codex
 ```
 
 ## One modular source
 
-Keep `profiles/*.yaml` or `profiles/<name>/profile.yaml`, optional `guide.md`, reusable `agents/`, and selected `skills/`. Root defaults, profile inheritance, and machine overlays continue to compose before target rendering.
+`ocp.yaml` holds the setup, next to instruction files, reusable `agents/` and local `skills/`. The overlay for this machine is merged in before OCP renders each harness.
 
 ```yaml
-# profiles/openai/profile.yaml
 config:
   model: openai/your-model
 agents:
@@ -45,7 +43,7 @@ Read the changed code and report actionable findings.
 
 ## Models
 
-Scalar assignments retain their OpenCode meaning, including custom provider IDs. For other harnesses, OCP translates known provider prefixes only: `openai/<id>` to Codex's `<id>`, and `anthropic/<id>` to Claude's `<id>`. A model from another provider is left out with a warning, and that harness keeps the model it already has; there is no model substitution. The rest of the profile still applies. Recognizable native scalar names are accepted for their own harness.
+Scalar assignments retain their OpenCode meaning, including custom provider IDs. For other harnesses, OCP translates known provider prefixes only: `openai/<id>` to Codex's `<id>`, and `anthropic/<id>` to Claude's `<id>`. A model from another provider is left out with a warning, and that harness keeps the model it already has; there is no model substitution. The rest of the setup still applies. Recognizable native scalar names are accepted for their own harness.
 
 For exceptions, replace a scalar with a mapping:
 
@@ -63,34 +61,30 @@ agents:
       codex: your-review-model
 ```
 
-Mappings also work in `agents.<name>.config.model`, native `config.agent.<name>.model`, and agent-file frontmatter. A mapping without an entry for a harness leaves that harness's own model alone, so `model: {opencode: ...}` sets a model for OpenCode only. Within profile inheritance, mappings merge per harness; scalar/map changes replace the previous value. An agent assignment overrides its source-frontmatter model rather than filling missing entries from that source.
+Mappings also work in `agents.<name>.config.model`, native `config.agent.<name>.model`, and agent-file frontmatter. A mapping without an entry for a harness leaves that harness's own model alone, so `model: {opencode: ...}` sets a model for OpenCode only. A machine overlay merges mappings per harness; scalar/map changes replace the previous value. An agent assignment overrides its source-frontmatter model rather than filling missing entries from that source.
 
 Model compatibility covers representation, not account access, model availability, or equivalent capabilities. Native user/project/managed configuration precedence still applies.
 
-## Selection and refresh
+## Applying
 
-- `ocp use <profile>` selects that profile for each compatible enabled harness.
-- `ocp apply` refreshes each target's own active profile; it does not synchronize their selections.
-- A target without a selection uses `default` if present, otherwise the first compatible profile in sorted order.
-- A removed active profile is reported as unavailable; select a replacement explicitly.
-- An explicit incompatible target aborts before configuration writes, including when several targets were explicitly requested.
-- Untargeted incompatible destinations are visibly skipped, preserving their files and previous selection. If all targets are skipped, the command fails.
-- Something a harness cannot represent, such as another provider's model or a skill with unsupported frontmatter, is left out with a warning. It never stops the rest of the profile. Invalid or unsafe source content still does.
-- `ocp list` shows compatibility and selections when `harnesses` is declared. `ocp status` includes installed native selections.
-- `ocp sync` honors configured destinations.
+- `ocp apply` installs the setup into every enabled harness, or only those named with `--harness`.
+- A harness that cannot take the setup at all stops the command before anything is written when you named it with `--harness`. Otherwise it is skipped with a message, and its files stay as they were. If every harness is skipped, the command fails.
+- Something a harness cannot represent, such as another provider's model or a skill with unsupported frontmatter, is left out with a warning. It never stops the rest of the setup. Invalid or unsafe source content still does.
+- `ocp status` shows which harnesses the setup is installed in. `ocp sync` applies to the configured harnesses.
+- A harness that an older OCP installed a profile into moves over to the setup on the next apply.
 
 ## What carries over
 
-Supported shared content includes instruction files, profile guides, host instructions, portable skills, MCP servers, and agent bodies/descriptions/models. The agent adapter accepts `name`, `description`, `model`, `prompt` for config-only agents, and `mode: subagent` or `all`. An agent with any other option is skipped whole with a warning, not installed in a weaker form. The same goes for a skill whose `SKILL.md` frontmatter Codex does not support, such as `disable-model-invocation`.
+Supported shared content includes instruction files, host instructions, portable skills, MCP servers, and agent bodies/descriptions/models. The agent adapter accepts `name`, `description`, `model`, `prompt` for config-only agents, and `mode: subagent` or `all`. An agent with any other option is skipped whole with a warning, not installed in a weaker form. The same goes for a skill whose `SKILL.md` frontmatter Codex does not support, such as `disable-model-invocation`.
 
-From `config:`, the native adapters translate `model`, Codex's `model_reasoning_effort` and `mcp`. Settings that only shape OpenCode itself are omitted with a warning: `provider`, `providers`, `plugin`, `plugins`, `$schema`, `compaction`, `theme`, `autoupdate`, `share`, `keybinds`, `tui`, `formatter`, `lsp`, `small_model`, `username`, `layout`, `snapshot` and `watcher`. A profile's `files/` directory is OpenCode-only too. Anything else, such as `permission`, `tools`, `hooks` or `experimental`, is omitted with a warning too: Claude Code and Codex keep their own permissions and hooks, so set those in the harness itself.
+From `config:`, the native adapters translate `model`, Codex's `model_reasoning_effort` and `mcp`. Settings that only shape OpenCode itself are omitted with a warning: `provider`, `providers`, `plugin`, `plugins`, `$schema`, `compaction`, `theme`, `autoupdate`, `share`, `keybinds`, `tui`, `formatter`, `lsp`, `small_model`, `username`, `layout`, `snapshot` and `watcher`. Anything else, such as `permission`, `tools`, `hooks` or `experimental`, is omitted with a warning too: Claude Code and Codex keep their own permissions and hooks, so set those in the harness itself.
 
 ## MCP servers
 
-OCP reads MCP servers from `config.mcp`, in either OpenCode shape (`mcp.servers.<name>` or the older `mcp.<name>`), after root, profile and machine overlays are merged. Disabled servers are left out.
+OCP reads MCP servers from `config.mcp`, in either OpenCode shape (`mcp.servers.<name>` or the older `mcp.<name>`), after the machine overlay is merged. Disabled servers are left out.
 
 - **Codex:** each server becomes an `[mcp_servers.<name>]` table in `~/.codex/config.toml`.
-- **Claude Code:** each server is added with `claude mcp add-json -s user` and removed with `claude mcp remove -s user`. OCP never writes `~/.claude.json` itself, because Claude keeps account state there and rewrites it constantly; it only reads the file to confirm each change. The `claude` command must be on PATH, otherwise the profile is unavailable for Claude Code. Each add or remove is journaled, and an interrupted apply resumes with `ocp apply --recover --harness claude`.
+- **Claude Code:** each server is added with `claude mcp add-json -s user` and removed with `claude mcp remove -s user`. OCP never writes `~/.claude.json` itself, because Claude keeps account state there and rewrites it constantly; it only reads the file to confirm each change. The `claude` command must be on PATH, otherwise the setup is unavailable for Claude Code. Each add or remove is journaled, and an interrupted apply resumes with `ocp apply --recover --harness claude`.
 
 Secrets are never written into native files:
 
@@ -109,7 +103,7 @@ An `[mcp_servers.<name>]` table you wrote yourself is never replaced. If it is i
 
 ## Providers and other native settings
 
-Model providers work differently in each harness: Claude Code talks to an Anthropic-compatible endpoint, Codex to an OpenAI Responses endpoint, OpenCode to almost anything. So OCP does not translate `config.provider`. Each harness gets its own block, in its own format, at the root, in a profile or in a `machines.<name>` overlay. Blocks merge like `config:`, later layers winning.
+Model providers work differently in each harness: Claude Code talks to an Anthropic-compatible endpoint, Codex to an OpenAI Responses endpoint, OpenCode to almost anything. So OCP does not translate `config.provider`. Each harness gets its own block, in its own format, at the root or in a `machines.<name>` overlay. Blocks merge like `config:`, later layers winning.
 
 ```yaml
 config:

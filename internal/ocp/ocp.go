@@ -11,7 +11,6 @@ import (
 	"io"
 	"net/url"
 	"os"
-	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -31,7 +30,6 @@ const DefaultOCPSrc = "~/.config/ocp"
 type Paths struct {
 	Home, ConfigHome, DataHome, StateHome string
 	OpenCode, Data, Releases, Current     string
-	RunConfigHome                         string
 	StateFile, LockFile                   string
 	OCPSrc                                string
 }
@@ -49,7 +47,6 @@ func DefaultPaths() (Paths, error) {
 	p.OpenCode = filepath.Join(configHome, "opencode")
 	p.Data = filepath.Join(dataHome, "ocp")
 	p.Releases, p.Current = filepath.Join(p.Data, "releases"), filepath.Join(p.Data, "current")
-	p.RunConfigHome = filepath.Join(p.Data, "run-config")
 	p.StateFile, p.LockFile = filepath.Join(stateHome, "ocp", "state.json"), filepath.Join(configHome, ".opencode.ocp.lock")
 	p.OCPSrc = filepath.Join(configHome, "ocp")
 	return p, nil
@@ -144,9 +141,7 @@ type RenderOptions struct {
 	Machine       string
 }
 type RenderResult struct {
-	Profiles []string
 	Warnings []string
-	Fallback FallbackResult
 }
 
 // DriftError reports OCP-owned generated files changed since their last render.
@@ -170,34 +165,20 @@ func Render(o RenderOptions) (RenderResult, error) {
 	if err != nil {
 		return RenderResult{}, err
 	}
-	profiles, err := doc.ResolveFromDirForMachine(source, o.Machine)
-	if err != nil {
-		return RenderResult{}, err
-	}
-	if len(profiles) == 0 {
-		return RenderResult{}, errors.New("configuration resolves no profiles")
-	}
+	setup := doc.Resolve(o.Machine)
 	if err := os.MkdirAll(o.Paths.Releases, 0o700); err != nil {
 		return RenderResult{}, err
 	}
-	if err := os.MkdirAll(runConfigHome(o.Paths), 0o700); err != nil {
-		return RenderResult{}, err
-	}
-	active, _ := ActiveProfile(o.Paths)
 	tmp, err := os.MkdirTemp(o.Paths.Releases, ".tmp-")
 	if err != nil {
 		return RenderResult{}, err
 	}
 	defer os.RemoveAll(tmp)
-	result := RenderResult{Profiles: make([]string, 0, len(profiles))}
-	for _, profile := range profiles {
-		warnings, err := renderProfile(filepath.Join(tmp, profile.Name), source, profile, o.SkillProvider, o.Machine)
-		if err != nil {
-			return RenderResult{}, err
-		}
-		result.Profiles, result.Warnings = append(result.Profiles, profile.Name), append(result.Warnings, warnings...)
-		result.Warnings = append(result.Warnings, disabledWarnings(profile)...)
+	warnings, err := renderSetup(filepath.Join(tmp, setupDir), source, setup, o.SkillProvider, o.Machine)
+	if err != nil {
+		return RenderResult{}, err
 	}
+	result := RenderResult{Warnings: append(warnings, disabledWarnings(setup)...)}
 	if !o.Force {
 		if paths, err := drift(o.Paths); err != nil {
 			return RenderResult{}, err
@@ -212,16 +193,18 @@ func Render(o RenderOptions) (RenderResult, error) {
 	if err := replaceSymlink(o.Paths.Current, release); err != nil {
 		return RenderResult{}, err
 	}
-	result.Fallback, err = ApplyFallback(o.Paths, active)
-	if err != nil {
-		return RenderResult{}, err
+	// Setup takes over a user-owned OpenCode path; rendering never does.
+	if OpenCodeInstalled(o.Paths) {
+		if err := Activate(o.Paths); err != nil {
+			return RenderResult{}, err
+		}
 	}
 	return result, nil
 }
 
-func renderProfile(dest, source string, p config.Profile, provider SkillProvider, machine string) ([]string, error) {
+func renderSetup(dest, source string, p config.Setup, provider SkillProvider, machine string) ([]string, error) {
 	var selectErr error
-	p, selectErr = openCodeProfile(source, p)
+	p, selectErr = openCodeSetup(source, p)
 	if selectErr != nil {
 		return nil, selectErr
 	}
@@ -403,94 +386,7 @@ func renderProfile(dest, source string, p config.Profile, provider SkillProvider
 			return nil, err
 		}
 	}
-	if err := renderFiles(dest, source, p.FilesDirs); err != nil {
-		return nil, err
-	}
 	return nil, writeManifest(dest)
-}
-
-// reservedOutputs are top-level names produced by the renderer itself; extra
-// files may not shadow them.
-var reservedOutputs = []string{"opencode.json", "AGENTS.md", "agents", "skills"}
-
-// renderFiles copies extra files from each source-relative directory into the
-// profile root. Directories are ordered base to child, so later ones win per
-// path. All inputs are validated before anything is written.
-func renderFiles(dest, source string, dirs []string) error {
-	files := map[string]string{} // slash-separated relative destination -> source path
-	for _, dir := range dirs {
-		root := filepath.Join(source, dir)
-		if err := sourcePathSafe(source, root); err != nil {
-			return fmt.Errorf("files %q: %w", dir, err)
-		}
-		info, err := os.Lstat(root)
-		if err != nil {
-			return fmt.Errorf("files %q: %w", dir, err)
-		}
-		if !info.IsDir() {
-			return fmt.Errorf("files %q must be a directory", dir)
-		}
-		err = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			if path == root || d.IsDir() {
-				return nil
-			}
-			if err := sourcePathSafe(source, path); err != nil {
-				return fmt.Errorf("%s: %w", path, err)
-			}
-			if !d.Type().IsRegular() {
-				return fmt.Errorf("%s: only regular files are allowed", path)
-			}
-			rel, err := filepath.Rel(root, path)
-			if err != nil {
-				return err
-			}
-			rel = filepath.ToSlash(rel)
-			if err := checkExtraFile(rel); err != nil {
-				return fmt.Errorf("files %q: %w", dir, err)
-			}
-			files[rel] = path
-			return nil
-		})
-		if err != nil {
-			return err
-		}
-	}
-	for rel := range files {
-		for i, c := range rel {
-			if c != '/' {
-				continue
-			}
-			if _, clash := files[rel[:i]]; clash {
-				return fmt.Errorf("extra file %q conflicts with file %q", rel, rel[:i])
-			}
-		}
-	}
-	for rel, src := range files {
-		b, err := os.ReadFile(src)
-		if err != nil {
-			return err
-		}
-		if err := atomicFile(filepath.Join(dest, filepath.FromSlash(rel)), b, 0o600); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func checkExtraFile(rel string) error {
-	top := strings.SplitN(rel, "/", 2)[0]
-	for _, name := range reservedOutputs {
-		if top == name {
-			return fmt.Errorf("extra file %q collides with generated output %q", rel, name)
-		}
-	}
-	if path.Base(rel) == manifestName {
-		return fmt.Errorf("extra file %q collides with %s", rel, manifestName)
-	}
-	return nil
 }
 
 // localSourcePath resolves a repository-local declaration inside its standard
@@ -776,16 +672,6 @@ func copyTree(dest, src string) error {
 	})
 }
 
-// OneOffConfigHome is an empty XDG config root used to keep one-off runs from
-// inheriting the persistently active global OpenCode profile.
-func OneOffConfigHome(p Paths) string { return runConfigHome(p) }
-
-func runConfigHome(p Paths) string {
-	if p.RunConfigHome != "" {
-		return p.RunConfigHome
-	}
-	return filepath.Join(p.Data, "run-config")
-}
 func isGit(s string) bool {
 	return strings.HasPrefix(s, "http://") || strings.HasPrefix(s, "https://") || strings.HasPrefix(s, "git@") || strings.HasPrefix(s, "ssh://")
 }
@@ -916,11 +802,11 @@ func replaceSymlink(link, target string) error {
 
 // disabledWarnings reports `disabled:` names that matched no skill or plugin.
 // A warning, not an error: the entry may have been removed upstream on
-// purpose, and the profile still renders correctly.
-func disabledWarnings(p config.Profile) []string {
+// purpose, and the setup still renders correctly.
+func disabledWarnings(p config.Setup) []string {
 	var out []string
 	for _, name := range p.UnmatchedDisabled {
-		out = append(out, fmt.Sprintf("profile %s: disabled %q matches no skill or plugin", p.Name, name))
+		out = append(out, fmt.Sprintf("disabled %q matches no skill or plugin", name))
 	}
 	return out
 }

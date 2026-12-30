@@ -317,9 +317,9 @@ var ocpExecutable = func() (string, error) {
 	return exe, nil
 }
 
-// mergeHarnessBlock adds the profile's claude: or codex: block to the
+// mergeHarnessBlock adds the setup's claude: or codex: block to the
 // rendered settings. A key OCP already derived from config: is a collision.
-func mergeHarnessBlock(settings map[string]any, harness string, p config.Profile) error {
+func mergeHarnessBlock(settings map[string]any, harness string, p config.Setup) error {
 	block := p.Claude
 	if harness == "codex" {
 		block = p.Codex

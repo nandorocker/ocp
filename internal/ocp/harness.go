@@ -1,6 +1,7 @@
 package ocp
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,8 +11,8 @@ import (
 	"github.com/nando/ocp/internal/config"
 )
 
-// OpenCodeProfile selects model maps without changing the resolved source.
-func openCodeProfile(source string, p config.Profile) (config.Profile, error) {
+// openCodeSetup selects model maps without changing the resolved source.
+func openCodeSetup(source string, p config.Setup) (config.Setup, error) {
 	p.Config = cloneMap(p.Config)
 	selectModel := func(values map[string]any, label string) error {
 		if value, ok := values["model"]; ok {
@@ -72,9 +73,9 @@ func openCodeProfile(source string, p config.Profile) (config.Profile, error) {
 	return p, nil
 }
 
-// ValidateOpenCodeProfile also checks effective source-frontmatter assignments.
-func ValidateOpenCodeProfile(source string, p config.Profile) error {
-	selected, err := openCodeProfile(source, p)
+// ValidateOpenCode also checks effective source-frontmatter assignments.
+func ValidateOpenCode(source string, p config.Setup) error {
+	selected, err := openCodeSetup(source, p)
 	if err != nil {
 		return err
 	}
@@ -110,18 +111,19 @@ func ValidateOpenCodeProfile(source string, p config.Profile) error {
 
 // OpenCodeInstallPlan stages a complete release without activating it.
 type OpenCodeInstallPlan struct {
-	paths   Paths
-	profile string
-	state   State
-	temp    string
+	paths Paths
+	state State
+	temp  string
+	// Unchanged means the installed release already holds the same content.
+	Unchanged bool
 }
 
 func (plan *OpenCodeInstallPlan) Close() { _ = os.RemoveAll(plan.temp) }
 
 // PrepareOpenCodeInstall uses the existing renderer, validating assets and drift
 // before any selected harness is activated.
-func PrepareOpenCodeInstall(p Paths, source string, profile config.Profile, provider SkillProvider, state State, force bool) (*OpenCodeInstallPlan, error) {
-	if err := ValidateOpenCodeProfile(source, profile); err != nil {
+func PrepareOpenCodeInstall(p Paths, source string, setup config.Setup, provider SkillProvider, state State, force bool) (*OpenCodeInstallPlan, error) {
+	if err := ValidateOpenCode(source, setup); err != nil {
 		return nil, err
 	}
 	if !force {
@@ -144,26 +146,19 @@ func PrepareOpenCodeInstall(p Paths, source string, profile config.Profile, prov
 	if err != nil {
 		return nil, err
 	}
-	doc, err := config.Load(filepath.Join(source, config.FileName))
+	if _, err := renderSetup(filepath.Join(tmp, setupDir), source, setup, provider, state.Machine); err != nil {
+		_ = os.RemoveAll(tmp)
+		return nil, err
+	}
+	// Without force the installed files match their manifest, checked above.
+	rendered, err := os.ReadFile(filepath.Join(tmp, setupDir, manifestName))
 	if err != nil {
 		_ = os.RemoveAll(tmp)
 		return nil, err
 	}
-	profiles, err := doc.ResolveFromDirForMachine(source, state.Machine)
-	if err != nil {
-		_ = os.RemoveAll(tmp)
-		return nil, err
-	}
-	for _, candidate := range profiles {
-		if err := ValidateOpenCodeProfile(source, candidate); err != nil {
-			continue
-		}
-		if _, err := renderProfile(filepath.Join(tmp, candidate.Name), source, candidate, provider, state.Machine); err != nil {
-			_ = os.RemoveAll(tmp)
-			return nil, err
-		}
-	}
-	return &OpenCodeInstallPlan{p, profile.Name, state, tmp}, nil
+	installed, err := os.ReadFile(filepath.Join(p.OpenCode, manifestName))
+	unchanged := err == nil && !force && managedTarget(p, p.OpenCode) != "" && bytes.Equal(rendered, installed)
+	return &OpenCodeInstallPlan{paths: p, state: state, temp: tmp, Unchanged: unchanged}, nil
 }
 
 // ApplyOpenCodeInstall pins activation to the immutable release, so updates of
@@ -188,13 +183,14 @@ func ApplyOpenCodeInstall(plan *OpenCodeInstallPlan) error {
 	if err := replaceSymlink(p.Current, release); err != nil {
 		return err
 	}
-	if err := TakeOver(p, plan.profile, plan.state); err != nil {
+	if err := TakeOver(p, plan.state); err != nil {
 		return err
 	}
-	return replaceSymlink(p.OpenCode, filepath.Join(release, plan.profile))
+	return replaceSymlink(p.OpenCode, filepath.Join(release, setupDir))
 }
 
-func pinnedProfile(p Paths, target string) string {
+// pinnedDir returns the directory inside a release that target names, or "".
+func pinnedDir(p Paths, target string) string {
 	rel, err := filepath.Rel(p.Releases, target)
 	if err != nil || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return ""

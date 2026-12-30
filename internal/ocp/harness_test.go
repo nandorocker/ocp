@@ -54,13 +54,13 @@ func TestNativeResetPreservesCommentsAddedToEmptyCodexConfig(t *testing.T) {
 			if original != "absent" {
 				nativeTestWrite(t, path, []byte(original))
 			}
-			rendered := NativeProfile{Settings: map[string]any{"model": "gpt-test"}}
-			nativeTestInstall(t, p, "codex", "default", rendered)
+			rendered := NativeSetup{Settings: map[string]any{"model": "gpt-test"}}
+			nativeTestInstall(t, p, "codex", rendered)
 			data := append(nativeTestRead(t, path), []byte("\n# personal comment added later\n")...)
 			nativeTestWrite(t, path, data)
 			if reapply {
 				rendered.Settings["model"] = "gpt-other"
-				nativeTestInstall(t, p, "codex", "other", rendered)
+				nativeTestInstall(t, p, "codex", rendered)
 			}
 			nativeTestReset(t, p, "codex")
 			got := string(nativeTestRead(t, path))
@@ -83,7 +83,7 @@ func TestNativeTOMLEditsPreserveUnrelatedText(t *testing.T) {
 		p := nativeTestPaths(t)
 		path := nativeTestPath(t, p, "codex", "config")
 		nativeTestWrite(t, path, []byte(text))
-		nativeTestInstall(t, p, "codex", "new", NativeProfile{Settings: map[string]any{"model": "gpt-test"}})
+		nativeTestInstall(t, p, "codex", NativeSetup{Settings: map[string]any{"model": "gpt-test"}})
 		got := string(nativeTestRead(t, path))
 		if !strings.Contains(got, "# preferences") && !strings.Contains(got, "# no model yet") {
 			t.Fatalf("lost leading comment: %s", got)
@@ -107,7 +107,7 @@ func TestNativeTOMLEditsPreserveUnrelatedText(t *testing.T) {
 func TestNativeCodexOverrideCannotHideGuide(t *testing.T) {
 	p := nativeTestPaths(t)
 	nativeTestWrite(t, filepath.Join(p.Home, ".codex", "AGENTS.override.md"), []byte("Override\n"))
-	if _, err := PlanNativeInstall(p, "codex", "default", NativeProfile{Guide: []byte("Shared\n")}); err == nil || !strings.Contains(err.Error(), "hide") {
+	if _, err := PlanNativeInstall(p, "codex", NativeSetup{Guide: []byte("Shared\n")}); err == nil || !strings.Contains(err.Error(), "hide") {
 		t.Fatalf("error=%v", err)
 	}
 }
@@ -115,12 +115,12 @@ func TestNativeCodexOverrideCannotHideGuide(t *testing.T) {
 func TestOpenCodeEffectiveModelsAndFrontmatterMaps(t *testing.T) {
 	source := t.TempDir()
 	nativeFixture(t, source, "agent.md", "---\ndescription: Review\nmodel:\n  opencode: custom/source\n  claude: opus\n---\nReview\n")
-	p := config.Profile{Name: "default", Config: map[string]any{"agent": map[string]any{"reviewer": map[string]any{"model": map[string]any{"claude": "opus"}}}}, Agents: map[string]config.Agent{"reviewer": {File: "agent.md"}}}
-	if err := ValidateOpenCodeProfile(source, p); err != nil {
+	p := config.Setup{Config: map[string]any{"agent": map[string]any{"reviewer": map[string]any{"model": map[string]any{"claude": "opus"}}}}, Agents: map[string]config.Agent{"reviewer": {File: "agent.md"}}}
+	if err := ValidateOpenCode(source, p); err != nil {
 		t.Fatal(err)
 	}
 	dest := filepath.Join(t.TempDir(), "out")
-	if _, err := renderProfile(dest, source, p, nil, ""); err != nil {
+	if _, err := renderSetup(dest, source, p, nil, ""); err != nil {
 		t.Fatal(err)
 	}
 	b, err := os.ReadFile(filepath.Join(dest, "agents", "reviewer.md"))
@@ -132,7 +132,7 @@ func TestOpenCodeEffectiveModelsAndFrontmatterMaps(t *testing.T) {
 		t.Fatalf("frontmatter=%v err=%v", front, err)
 	}
 	p.Agents["reviewer"] = config.Agent{File: "agent.md", Config: map[string]any{"model": "custom/assignment"}}
-	if err := ValidateOpenCodeProfile(source, p); err != nil {
+	if err := ValidateOpenCode(source, p); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -140,17 +140,17 @@ func TestOpenCodeEffectiveModelsAndFrontmatterMaps(t *testing.T) {
 func TestNativeAssignmentMapCannotFallBackToFrontmatter(t *testing.T) {
 	source := t.TempDir()
 	nativeFixture(t, source, "agent.md", "---\ndescription: Review\nmodel:\n  codex: gpt-source\n---\nReview\n")
-	p := config.Profile{Agents: map[string]config.Agent{"reviewer": {File: "agent.md", Config: map[string]any{"model": map[string]any{"claude": "opus"}}}}}
-	out, err := PrepareNativeProfile(source, p, "codex", "", nil)
+	p := config.Setup{Agents: map[string]config.Agent{"reviewer": {File: "agent.md", Config: map[string]any{"model": map[string]any{"claude": "opus"}}}}}
+	out, err := PrepareNative(source, p, "codex", "", nil)
 	if agent := string(out.Files["agents/reviewer.toml"]); err != nil || agent == "" || strings.Contains(agent, "gpt-source") {
 		t.Fatalf("agent=%q error=%v", agent, err)
 	}
 }
 
 func TestOpenCodeIgnoresModelForOtherHarnesses(t *testing.T) {
-	p := config.Profile{Name: "default", Config: map[string]any{"model": map[string]any{"claude": "opus"}, "share": "disabled"}}
+	p := config.Setup{Config: map[string]any{"model": map[string]any{"claude": "opus"}, "share": "disabled"}}
 	dest := filepath.Join(t.TempDir(), "out")
-	if _, err := renderProfile(dest, t.TempDir(), p, nil, ""); err != nil {
+	if _, err := renderSetup(dest, t.TempDir(), p, nil, ""); err != nil {
 		t.Fatal(err)
 	}
 	got := string(nativeTestRead(t, filepath.Join(dest, "opencode.json")))
@@ -164,12 +164,12 @@ func TestNativeSkillExecutableChangesAndPermissionDrift(t *testing.T) {
 	source := t.TempDir()
 	nativeFixture(t, source, "SKILL.md", "---\nname: check\ndescription: Check things\n---\nCheck\n")
 	nativeFixture(t, source, "script.sh", "#!/bin/sh\nexit 0\n")
-	rendered := NativeProfile{Skills: map[string]string{"check": source}}
-	nativeTestInstall(t, p, "claude", "default", rendered)
+	rendered := NativeSetup{Skills: map[string]string{"check": source}}
+	nativeTestInstall(t, p, "claude", rendered)
 	if err := os.Chmod(filepath.Join(source, "script.sh"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	nativeTestInstall(t, p, "claude", "updated", rendered)
+	nativeTestInstall(t, p, "claude", rendered)
 	installed := nativeTestPath(t, p, "claude", "files/skills/check/script.sh")
 	info, err := os.Stat(installed)
 	if err != nil || info.Mode().Perm() != 0o700 {

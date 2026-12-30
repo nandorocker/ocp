@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-func TestDisabledRemovesInheritedSkillsAndPlugins(t *testing.T) {
+func TestDisabledRemovesSkillsAndPlugins(t *testing.T) {
 	dir := t.TempDir()
 	doc := `version: 1
 skills: [stop-slop, github:org/skills//skills/karpathy-guidelines]
@@ -18,8 +18,6 @@ disabled: [karpathy-guidelines]
 machines:
   small:
     disabled: [stop-slop]
-profiles:
-  default: {}
   lean:
     disabled: [decision, opencode-model-router, harness-bridge, "@scope/pkg", typo]
 `
@@ -30,15 +28,7 @@ profiles:
 	if err != nil {
 		t.Fatal(err)
 	}
-	profiles, err := d.ResolveFromDirForMachine(dir, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	byName := map[string]Profile{}
-	for _, p := range profiles {
-		byName[p.Name] = p
-	}
-	def, lean := byName["default"], byName["lean"]
+	def, lean := d.Resolve(""), d.Resolve("lean")
 	if len(def.Skills) != 1 || def.Skills[0].Source != "stop-slop" {
 		t.Fatalf("default skills = %v", def.Skills)
 	}
@@ -54,14 +44,8 @@ profiles:
 	if !reflect.DeepEqual(lean.UnmatchedDisabled, []string{"typo"}) {
 		t.Fatalf("lean unmatched = %v", lean.UnmatchedDisabled)
 	}
-	small, err := d.ResolveFromDirForMachine(dir, "small")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, p := range small {
-		if len(p.Skills) != 0 {
-			t.Fatalf("machine overlay did not disable stop-slop in %s: %v", p.Name, p.Skills)
-		}
+	if small := d.Resolve("small"); len(small.Skills) != 0 || len(small.UnmatchedDisabled) != 0 {
+		t.Fatalf("machine overlay: skills %v, unmatched %v", small.Skills, small.UnmatchedDisabled)
 	}
 	// The declaration itself is untouched, so the lock entry and validation stay.
 	if len(d.Skills) != 2 {
@@ -94,33 +78,6 @@ func TestPluginName(t *testing.T) {
 	}
 }
 
-func TestDisabledByAncestorStillMatchesInDescendants(t *testing.T) {
-	dir := t.TempDir()
-	doc := "version: 1\nskills: [a, b]\ndisabled: [a]\nprofiles:\n  default: {}\n  child:\n    extends: default\n    disabled: [b]\n"
-	if err := os.WriteFile(filepath.Join(dir, FileName), []byte(doc), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	d, err := Load(filepath.Join(dir, FileName))
-	if err != nil {
-		t.Fatal(err)
-	}
-	profiles, err := d.ResolveFromDirForMachine(dir, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, p := range profiles {
-		if len(p.UnmatchedDisabled) != 0 {
-			t.Errorf("%s: false unmatched %v", p.Name, p.UnmatchedDisabled)
-		}
-		if p.Name == "child" && len(p.Skills) != 0 {
-			t.Errorf("child skills = %v", p.Skills)
-		}
-		if p.Name == "default" && (len(p.Skills) != 1 || p.Skills[0].Source != "b") {
-			t.Errorf("default skills = %v", p.Skills)
-		}
-	}
-}
-
 func TestDisabledPairPluginsAndKeepsDisabledSkills(t *testing.T) {
 	dir := t.TempDir()
 	doc := "version: 1\nskills: [github:org/repo//skills/heavy]\nconfig:\n  plugin: [[opencode-foo, {x: 1}], keep]\nplugins: [tool.cjs]\ndisabled: [heavy, opencode-foo, tool]\n"
@@ -131,11 +88,7 @@ func TestDisabledPairPluginsAndKeepsDisabledSkills(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	profiles, err := d.ResolveFromDirForMachine(dir, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	p := profiles[0]
+	p := d.Resolve("")
 	if len(p.Skills) != 0 || len(p.DisabledSkills) != 1 || p.DisabledSkills[0].Path != "skills/heavy" {
 		t.Fatalf("skills %v, disabled skills %v", p.Skills, p.DisabledSkills)
 	}

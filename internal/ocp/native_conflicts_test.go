@@ -30,7 +30,7 @@ func TestPlanNativeInstallListsEveryConflict(t *testing.T) {
 	}
 	put(".codex/AGENTS.md", "<!-- BEGIN OCP MANAGED -->\n")
 	server := map[string]any{"command": "ocp"}
-	_, err := PlanNativeInstall(p, "codex", "default", NativeProfile{
+	_, err := PlanNativeInstall(p, "codex", NativeSetup{
 		Guide:    []byte("Rules\n"),
 		Settings: map[string]any{"mcp_servers": map[string]any{"one": server, "two": server}},
 		Files: map[string][]byte{

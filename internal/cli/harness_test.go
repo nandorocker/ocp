@@ -3,7 +3,6 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -27,14 +26,6 @@ skills: [check]
 agents:
   review:
     file: agents/review.md
-profiles:
-  default: {}
-  openai:
-    config:
-      model: openai/gpt-5
-  anthropic:
-    config:
-      model: anthropic/claude-sonnet-4-5
 `
 
 func harnessFixture(t *testing.T, setup bool) (ocp.Paths, string, *Runner, *bytes.Buffer) {
@@ -50,8 +41,6 @@ func harnessFixture(t *testing.T, setup bool) (ocp.Paths, string, *Runner, *byte
 	write(t, filepath.Join(source, "agents/review.md"), "---\ndescription: Review changes\n---\nReview carefully.\n")
 	out := new(bytes.Buffer)
 	r := runner(p, out)
-	// No test may invoke any real native CLI (or other subprocess).
-	r.Exec = func(string, []string, []string) error { return fmt.Errorf("unexpected execution") }
 	if setup {
 		harnessRun(t, r, "setup", "--source", source)
 	} else if err := ocp.SaveState(p, ocp.State{Source: source}); err != nil {
@@ -85,23 +74,14 @@ func TestHarnessSetupHonorsExistingLock(t *testing.T) {
 	}
 }
 
-func TestHarnessInteractiveSelectionDoesNotRequireOpenCode(t *testing.T) {
+func TestHarnessSetupDoesNotRequireOpenCode(t *testing.T) {
 	p, source, r, _ := harnessFixture(t, false)
-	text := strings.Replace(harnessConfig, "[opencode, claude, codex]", "[claude, codex]", 1)
-	text = strings.Replace(text, "  default: {}", "  default: {}\n  chosen: {}", 1)
-	write(t, filepath.Join(source, "ocp.yaml"), text)
+	write(t, filepath.Join(source, "ocp.yaml"), strings.Replace(harnessConfig, "[opencode, claude, codex]", "[claude, codex]", 1))
 	r.defaults()
-	if err := r.setupRun(p, source, true, "", false, false, false, "chosen", ""); err != nil {
+	if err := r.setupRun(p, source, true, "", false, false, false, ""); err != nil {
 		t.Fatal(err)
 	}
-	for _, h := range []string{"claude", "codex"} {
-		if name, err := ocp.NativeActiveProfile(p, h); err != nil || name != "chosen" {
-			t.Fatalf("%s active=%q err=%v", h, name, err)
-		}
-	}
-	if name, err := ocp.ActiveProfile(p); err != nil || name != "" {
-		t.Fatalf("OpenCode active=%q err=%v", name, err)
-	}
+	harnessState(t, p, "claude", "codex")
 }
 
 func TestHarnessSetupFailureCanRecoverWithBrokenSource(t *testing.T) {
@@ -132,42 +112,7 @@ func TestHarnessSetupFailureCanRecoverWithBrokenSource(t *testing.T) {
 	}
 	write(t, filepath.Join(source, "ocp.yaml"), "invalid: [")
 	harnessRun(t, r, "apply", "--recover", "--harness", "claude")
-	if name, err := ocp.NativeActiveProfile(p, "claude"); err != nil || name != "default" {
-		t.Fatalf("active=%q err=%v", name, err)
-	}
-}
-
-func TestHarnessPublicationPreservesExistingRunProfiles(t *testing.T) {
-	p, _, r, _ := harnessFixture(t, true)
-	harnessRun(t, r, "apply")
-	called := false
-	r.Exec = func(name string, args, env []string) error {
-		called = true
-		found := false
-		for _, entry := range env {
-			if strings.HasPrefix(entry, "OPENCODE_CONFIG_DIR=") {
-				dir := strings.TrimPrefix(entry, "OPENCODE_CONFIG_DIR=")
-				if filepath.Base(dir) != "openai" {
-					t.Errorf("dir=%q", dir)
-				}
-				if _, err := os.Stat(filepath.Join(dir, "opencode.json")); err != nil {
-					t.Error(err)
-				}
-				found = true
-			}
-		}
-		if !found {
-			t.Error("missing run config")
-		}
-		return nil
-	}
-	harnessRun(t, r, "run", "openai")
-	if !called {
-		t.Fatal("run did not execute")
-	}
-	if name, err := ocp.ActiveProfile(p); err != nil || name != "default" {
-		t.Fatalf("run changed active=%q err=%v", name, err)
-	}
+	harnessState(t, p, "claude")
 }
 
 func TestHarnessSkippedOpenCodeKeepsItsPinnedArtifacts(t *testing.T) {
@@ -240,25 +185,27 @@ func harnessUnchanged(t *testing.T, before map[string]string, roots ...string) {
 	}
 }
 
-func harnessActive(t *testing.T, p ocp.Paths, harness, want string) {
+// harnessState checks that exactly the named harnesses run OCP's setup.
+func harnessState(t *testing.T, p ocp.Paths, want ...string) {
 	t.Helper()
-	var got string
-	var err error
-	if harness == "opencode" {
-		got, err = ocp.ActiveProfile(p)
-	} else {
-		got, err = ocp.NativeActiveProfile(p, harness)
+	var got []string
+	for _, h := range []string{"opencode", "claude", "codex"} {
+		installed, err := harnessInstalled(p, h)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if installed {
+			got = append(got, h)
+		}
 	}
-	if err != nil || got != want {
-		t.Errorf("%s active=%q, want %q; error=%v", harness, got, want, err)
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("installed in %v, want %v", got, want)
 	}
 }
 
 func TestHarnessSetupPortableFilesAndModels(t *testing.T) {
 	p, source, _, _ := harnessFixture(t, true)
-	for _, harness := range []string{"opencode", "claude", "codex"} {
-		harnessActive(t, p, harness, "default")
-	}
+	harnessState(t, p, "opencode", "claude", "codex")
 	for _, item := range []struct{ path, model string }{
 		{filepath.Join(p.Current, "default", "opencode.json"), "openai/gpt-5"},
 		{filepath.Join(p.Home, ".claude/settings.json"), "sonnet"},
@@ -296,12 +243,13 @@ func TestHarnessSetupPortableFilesAndModels(t *testing.T) {
 	}
 }
 
-func TestHarnessForeignModelStillAppliesProfile(t *testing.T) {
-	p, _, r, out := harnessFixture(t, true)
+func TestHarnessForeignModelStillAppliesTheRest(t *testing.T) {
+	p, source, r, out := harnessFixture(t, true)
 	r.Err = out
 	out.Reset()
-	harnessRun(t, r, "use", "openai", "--harness", "claude")
-	harnessActive(t, p, "claude", "openai")
+	text := strings.Replace(harnessConfig, "  model:\n    opencode: openai/gpt-5\n    claude: sonnet\n    codex: gpt-5\n", "  model: openai/gpt-5\n", 1)
+	write(t, filepath.Join(source, "ocp.yaml"), text)
+	harnessRun(t, r, "apply", "--harness", "claude")
 	if !strings.Contains(out.String(), "kept its own model") {
 		t.Errorf("missing model warning: %s", out.String())
 	}
@@ -328,33 +276,46 @@ func TestHarnessPreviewNoNativeWrites(t *testing.T) {
 	p, source, r, out := harnessFixture(t, false)
 	roots := []string{p.Home, p.Data, filepath.Dir(p.StateFile), source}
 	before := harnessSnapshot(t, roots...)
-	harnessRun(t, r, "use", "default", "--preview")
+	harnessRun(t, r, "apply", "--preview")
 	for _, harness := range []string{"opencode", "claude", "codex"} {
-		if !strings.Contains(out.String(), harness+": would apply default") {
+		if !strings.Contains(out.String(), harness+": would be updated") {
 			t.Errorf("missing %s preview: %s", harness, out.String())
 		}
 	}
 	harnessUnchanged(t, before, roots...)
 }
 
-func TestHarnessIndependentSelectionsRepeatedApplyAndScopedReset(t *testing.T) {
+func TestHarnessPreviewSaysWhenNothingChanges(t *testing.T) {
+	_, source, r, out := harnessFixture(t, true)
+	harnessRun(t, r, "apply")
+	out.Reset()
+	harnessRun(t, r, "apply", "--preview")
+	for _, harness := range []string{"opencode", "claude", "codex"} {
+		if !strings.Contains(out.String(), harness+": no changes") {
+			t.Errorf("%s: %s", harness, out.String())
+		}
+	}
+	write(t, filepath.Join(source, "agents/review.md"), "---\ndescription: Review changes\n---\nReview twice.\n")
+	out.Reset()
+	harnessRun(t, r, "apply", "--preview")
+	for _, harness := range []string{"opencode", "claude", "codex"} {
+		if !strings.Contains(out.String(), harness+": would be updated") {
+			t.Errorf("%s: %s", harness, out.String())
+		}
+	}
+}
+
+func TestHarnessRepeatedScopedApplyAndReset(t *testing.T) {
 	p, source, r, _ := harnessFixture(t, true)
-	// Cover flags both after and before the profile argument.
-	harnessRun(t, r, "use", "anthropic", "--harness", "claude")
-	harnessRun(t, r, "use", "--harness", "codex", "openai")
 	for i := 0; i < 2; i++ {
 		harnessRun(t, r, "apply", "--harness", "claude", "--harness", "codex")
-		harnessActive(t, p, "claude", "anthropic")
-		harnessActive(t, p, "codex", "openai")
-		harnessActive(t, p, "opencode", "default")
+		harnessState(t, p, "opencode", "claude", "codex")
 	}
 	roots := []string{source, p.StateFile, filepath.Join(p.Home, ".codex"), filepath.Join(p.Home, ".agents"), filepath.Join(filepath.Dir(p.StateFile), "native-codex.json"), p.Data}
 	before := harnessSnapshot(t, roots...)
 	harnessRun(t, r, "reset", "--harness", "claude")
 	harnessUnchanged(t, before, roots...)
-	harnessActive(t, p, "claude", "")
-	harnessActive(t, p, "codex", "openai")
-	harnessActive(t, p, "opencode", "default")
+	harnessState(t, p, "opencode", "codex")
 	if _, err := os.Lstat(filepath.Join(p.Home, ".claude/agents/review.md")); !os.IsNotExist(err) {
 		t.Errorf("reset retained managed Claude agent: %v", err)
 	}
@@ -364,9 +325,7 @@ func TestHarnessRepeatedApplyAllTargets(t *testing.T) {
 	p, _, r, _ := harnessFixture(t, true)
 	for i := 0; i < 2; i++ {
 		harnessRun(t, r, "apply")
-		for _, harness := range []string{"opencode", "claude", "codex"} {
-			harnessActive(t, p, harness, "default")
-		}
+		harnessState(t, p, "opencode", "claude", "codex")
 	}
 }
 

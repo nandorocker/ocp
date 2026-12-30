@@ -8,7 +8,6 @@ import (
 	"path"
 	"path/filepath"
 	"reflect"
-	"sort"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -18,27 +17,8 @@ const FileName = "ocp.yaml"
 
 // Document is the parsed OCP configuration.
 type Document struct {
-	Version          int                       `yaml:"version"`
-	Harnesses        []string                  `yaml:"harnesses,omitempty"`
-	Hosts            []string                  `yaml:"hosts,omitempty"`
-	Machines         map[string]MachineOverlay `yaml:"machines,omitempty"`
-	Config           map[string]any            `yaml:"config,omitempty"`
-	Instructions     []string                  `yaml:"instructions,omitempty"`
-	Skills           []Skill                   `yaml:"skills,omitempty"`
-	Plugins          []string                  `yaml:"plugins,omitempty"`
-	Agents           map[string]Agent          `yaml:"agents,omitempty"`
-	Profiles         map[string]ProfileSpec    `yaml:"profiles,omitempty"`
-	Claude           map[string]any            `yaml:"claude,omitempty"`
-	Codex            map[string]any            `yaml:"codex,omitempty"`
-	Disabled         []string                  `yaml:"disabled,omitempty"`
-	profilesDeclared bool
-	SourceDir        string `yaml:"-"` // runtime only, never serialized
-}
-
-// ProfileSpec is an unresolved profile declaration.
-type ProfileSpec struct {
-	Extends      string                    `yaml:",omitempty"`
-	Hosts        []string                  `yaml:"hosts,omitempty"`
+	Version      int                       `yaml:"version"`
+	Harnesses    []string                  `yaml:"harnesses,omitempty"`
 	Machines     map[string]MachineOverlay `yaml:"machines,omitempty"`
 	Config       map[string]any            `yaml:"config,omitempty"`
 	Instructions []string                  `yaml:"instructions,omitempty"`
@@ -48,14 +28,10 @@ type ProfileSpec struct {
 	Claude       map[string]any            `yaml:"claude,omitempty"`
 	Codex        map[string]any            `yaml:"codex,omitempty"`
 	Disabled     []string                  `yaml:"disabled,omitempty"`
-	// FilesDirs lists source-relative directories whose contents are copied
-	// into the rendered profile root. Runtime only; discovered from
-	// profiles/<name>/files/ and never read from YAML.
-	FilesDirs []string `yaml:"-"`
 }
 
-// MachineOverlay holds per-machine overrides applied on top of a profile's
-// shared base. Keys are machine names; values never nest further.
+// MachineOverlay holds per-machine overrides applied on top of the shared
+// setup. Keys are machine names; values never nest further.
 type MachineOverlay struct {
 	Config       map[string]any   `yaml:"config,omitempty"`
 	Instructions []string         `yaml:"instructions,omitempty"`
@@ -100,20 +76,15 @@ type Agent struct {
 	Config map[string]any
 }
 
-// Profile is a fully resolved profile ready for rendering.
-type Profile struct {
-	Name         string
+// Setup is the configuration of one machine, fully resolved and ready for
+// rendering.
+type Setup struct {
 	Config       map[string]any
 	Instructions []string
 	Skills       []Skill
 	Plugins      []string
 	Agents       map[string]Agent
-	Hosts        []string
 	Machines     map[string]MachineOverlay
-	// FilesDirs are source-relative directories of extra files, ordered from
-	// the most distant ancestor to the profile itself; later directories win
-	// per path.
-	FilesDirs []string
 	// Claude and Codex are native settings blocks for those harnesses,
 	// merged like Config.
 	Claude map[string]any
@@ -149,29 +120,54 @@ func Load(path string) (*Document, error) {
 	if doc.Version != 1 {
 		return nil, fmt.Errorf("version must equal 1")
 	}
+	if err := rejectProfileFiles(filepath.Join(filepath.Dir(path), "profiles")); err != nil {
+		return nil, err
+	}
 	return doc, nil
 }
 
-// Resolve returns all fully composed profiles sorted by name.
-func Resolve(doc *Document) ([]Profile, error) {
-	return ResolveForMachine(doc, "")
+// howToMoveProfiles tells the owner of an older source how to update it.
+const howToMoveProfiles = "OCP no longer has profiles: ocp.yaml is the one setup every harness gets. " +
+	"Move what you still use into the top level of ocp.yaml, put differences between machines under machines:, " +
+	"then delete the profiles"
+
+// rejectProfileFiles fails when a source still holds profile declarations,
+// which would otherwise be ignored without a word.
+func rejectProfileFiles(dir string) error {
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read profiles directory: %w", err)
+	}
+	var found []string
+	for _, e := range entries {
+		name := e.Name()
+		if ext := filepath.Ext(name); ext == ".yaml" || ext == ".yml" {
+			found = append(found, name)
+		} else if _, err := os.Lstat(filepath.Join(dir, name, "profile.yaml")); err == nil {
+			found = append(found, name)
+		}
+	}
+	if len(found) == 0 {
+		return nil
+	}
+	return fmt.Errorf("%s holds profiles (%s). %s", dir, strings.Join(found, ", "), howToMoveProfiles)
 }
 
-// ResolveForMachine returns composed profiles for a machine, dropping
-// profiles whose hosts list excludes it and merging per-machine overlays.
-func ResolveForMachine(doc *Document, machine string) ([]Profile, error) {
-	if doc == nil {
-		return nil, fmt.Errorf("document is nil")
+// Resolve returns the setup for a machine: the shared setup with that
+// machine's overlay on top. An empty machine gets the shared setup alone.
+func (doc *Document) Resolve(machine string) Setup {
+	merged := compositionFromDocument(doc)
+	if overlay, ok := doc.Machines[machine]; ok && machine != "" {
+		merged = mergeComposition(merged, compositionFromOverlay(overlay))
 	}
-	if !doc.profilesDeclared {
-		return resolveProfiles(doc, implicitProfiles, machine)
-	}
-	return resolveProfiles(doc, doc.Profiles, machine)
+	setup := resolved(merged)
+	setup.Machines = cloneMachines(doc.Machines)
+	applyDisabled(&setup)
+	return setup
 }
-
-// implicitProfiles is the single empty "default" profile used when a document
-// declares no profiles; it inherits everything from the root document.
-var implicitProfiles = map[string]ProfileSpec{"default": {}}
 
 type composition struct {
 	config       map[string]any
@@ -179,78 +175,41 @@ type composition struct {
 	skills       []Skill
 	plugins      []string
 	agents       map[string]Agent
-	hosts        []string
-	machines     map[string]MachineOverlay
-	filesDirs    []string
 	claude       map[string]any
 	codex        map[string]any
 	disabled     []string
 }
 
 func compositionFromDocument(d *Document) composition {
-	return composition{config: d.Config, instructions: d.Instructions, skills: d.Skills, plugins: d.Plugins, agents: d.Agents, hosts: d.Hosts, machines: d.Machines, claude: d.Claude, codex: d.Codex, disabled: d.Disabled}
-}
-func compositionFromProfile(p ProfileSpec) composition {
-	return composition{p.Config, p.Instructions, p.Skills, p.Plugins, p.Agents, p.Hosts, p.Machines, p.FilesDirs, p.Claude, p.Codex, p.Disabled}
-}
-func compositionFromResolved(p Profile) composition {
-	return composition{p.Config, p.Instructions, p.Skills, p.Plugins, p.Agents, p.Hosts, p.Machines, p.FilesDirs, p.Claude, p.Codex, p.Disabled}
+	return composition{d.Config, d.Instructions, d.Skills, d.Plugins, d.Agents, d.Claude, d.Codex, d.Disabled}
 }
 func compositionFromOverlay(o MachineOverlay) composition {
-	return composition{o.Config, o.Instructions, o.Skills, o.Plugins, o.Agents, nil, nil, nil, o.Claude, o.Codex, o.Disabled}
+	return composition{o.Config, o.Instructions, o.Skills, o.Plugins, o.Agents, o.Claude, o.Codex, o.Disabled}
 }
-func resolved(name string, c composition) Profile {
-	return Profile{name, cloneMap(c.config), append([]string(nil), c.instructions...), append([]Skill(nil), c.skills...), append([]string(nil), c.plugins...), cloneAgents(c.agents), append([]string(nil), c.hosts...), cloneMachines(c.machines), append([]string(nil), c.filesDirs...), cloneMap(c.claude), cloneMap(c.codex), append([]string(nil), c.disabled...), nil, nil}
+func resolved(c composition) Setup {
+	return Setup{
+		Config:       cloneMap(c.config),
+		Instructions: append([]string(nil), c.instructions...),
+		Skills:       append([]Skill(nil), c.skills...),
+		Plugins:      append([]string(nil), c.plugins...),
+		Agents:       cloneAgents(c.agents),
+		Claude:       cloneMap(c.claude),
+		Codex:        cloneMap(c.codex),
+		Disabled:     append([]string(nil), c.disabled...),
+	}
 }
 
 func mergeComposition(base, child composition) composition {
-	hosts := base.hosts
-	if len(child.hosts) != 0 {
-		hosts = child.hosts
-	}
 	return composition{
 		config:       mergeMap(base.config, child.config),
 		instructions: appendUnique(base.instructions, child.instructions),
 		skills:       mergeSkills(base.skills, child.skills),
 		plugins:      mergePlugins(base.plugins, child.plugins),
 		agents:       mergeAgents(base.agents, child.agents),
-		hosts:        append([]string(nil), hosts...),
-		machines:     mergeMachines(base.machines, child.machines),
-		filesDirs:    appendUnique(base.filesDirs, child.filesDirs),
 		claude:       mergeMap(base.claude, child.claude),
 		codex:        mergeMap(base.codex, child.codex),
 		disabled:     appendUnique(base.disabled, child.disabled),
 	}
-}
-
-// mergeMachines combines per-machine overlays. Child entries win per machine,
-// with each machine's overlay itself merged compositionally.
-func mergeMachines(base, child map[string]MachineOverlay) map[string]MachineOverlay {
-	if len(base) == 0 && len(child) == 0 {
-		return nil
-	}
-	out := make(map[string]MachineOverlay, len(base)+len(child))
-	for name, overlay := range base {
-		out[name] = cloneMachineOverlay(overlay)
-	}
-	for name, overlay := range child {
-		if existing, ok := out[name]; ok {
-			merged := mergeComposition(compositionFromOverlay(existing), compositionFromOverlay(overlay))
-			out[name] = MachineOverlay{
-				Config:       merged.config,
-				Instructions: merged.instructions,
-				Skills:       merged.skills,
-				Plugins:      merged.plugins,
-				Agents:       merged.agents,
-				Claude:       merged.claude,
-				Codex:        merged.codex,
-				Disabled:     merged.disabled,
-			}
-			continue
-		}
-		out[name] = cloneMachineOverlay(overlay)
-	}
-	return out
 }
 
 func cloneMachineOverlay(o MachineOverlay) MachineOverlay {
@@ -456,9 +415,15 @@ func cloneValue(value any) any {
 }
 
 func parseDocument(node *yaml.Node) (*Document, error) {
-	values, err := mapping(node, "configuration", "version", "harnesses", "hosts", "machines", "config", "claude", "codex", "instructions", "skills", "plugins", "agents", "disabled", "profiles")
+	values, err := mapping(node, "configuration", "version", "harnesses", "machines", "config", "claude", "codex", "instructions", "skills", "plugins", "agents", "disabled", "profiles", "hosts")
 	if err != nil {
 		return nil, err
+	}
+	if values["profiles"] != nil {
+		return nil, errors.New("ocp.yaml has a profiles: key. " + howToMoveProfiles)
+	}
+	if values["hosts"] != nil {
+		return nil, errors.New("hosts: was removed together with profiles; put what only some machines need under machines:")
 	}
 	doc := &Document{}
 	if doc.Harnesses, err = harnesses(values["harnesses"]); err != nil {
@@ -468,9 +433,6 @@ func parseDocument(node *yaml.Node) (*Document, error) {
 		if err := value.Decode(&doc.Version); err != nil {
 			return nil, fmt.Errorf("version must be an integer")
 		}
-	}
-	if doc.Hosts, err = parseHosts(values["hosts"], "configuration"); err != nil {
-		return nil, err
 	}
 	if doc.Machines, err = parseMachines(values["machines"], "configuration"); err != nil {
 		return nil, err
@@ -496,100 +458,11 @@ func parseDocument(node *yaml.Node) (*Document, error) {
 	if doc.Agents, err = agents(values["agents"]); err != nil {
 		return nil, err
 	}
-	doc.profilesDeclared = values["profiles"] != nil
-	if doc.Profiles, err = profiles(values["profiles"]); err != nil {
-		return nil, err
-	}
 	return doc, nil
 }
 
-func profiles(node *yaml.Node) (map[string]ProfileSpec, error) {
-	if node == nil {
-		return nil, nil
-	}
-	if node.Kind != yaml.MappingNode {
-		return nil, fmt.Errorf("profiles must be a mapping")
-	}
-	out := make(map[string]ProfileSpec, len(node.Content)/2)
-	for i := 0; i < len(node.Content); i += 2 {
-		name := node.Content[i].Value
-		if err := validName("profile", name); err != nil {
-			return nil, err
-		}
-		spec, err := parseProfileSpec(node.Content[i+1], "profile "+name)
-		if err != nil {
-			return nil, err
-		}
-		out[name] = spec
-	}
-	return out, nil
-}
-
-// parseProfileSpec parses a profile mapping, including optional host
-// availability and per-machine overlays.
-func parseProfileSpec(node *yaml.Node, label string) (ProfileSpec, error) {
-	var p ProfileSpec
-	values, err := mapping(node, label, "extends", "hosts", "machines", "config", "claude", "codex", "instructions", "skills", "plugins", "agents", "disabled")
-	if err != nil {
-		return p, err
-	}
-	if v := values["extends"]; v != nil {
-		if v.Kind != yaml.ScalarNode || v.Tag != "!!str" {
-			return p, fmt.Errorf("%s extends must be a string", label)
-		}
-		if err := v.Decode(&p.Extends); err != nil {
-			return p, fmt.Errorf("%s extends must be a string", label)
-		}
-		if p.Extends == "" {
-			return p, fmt.Errorf("%s extends must not be empty", label)
-		}
-	}
-	if p.Hosts, err = parseHosts(values["hosts"], label); err != nil {
-		return p, err
-	}
-	if p.Machines, err = parseMachines(values["machines"], label); err != nil {
-		return p, err
-	}
-	if p.Config, err = nativeMap(values["config"], label+" config"); err != nil {
-		return p, err
-	}
-	if p.Claude, p.Codex, err = harnessBlocks(values, label+" "); err != nil {
-		return p, err
-	}
-	if p.Disabled, err = stringsList(values["disabled"], label+" disabled"); err != nil {
-		return p, err
-	}
-	if p.Instructions, err = stringsList(values["instructions"], label+" instructions"); err != nil {
-		return p, err
-	}
-	if p.Skills, err = skills(values["skills"]); err != nil {
-		return p, err
-	}
-	if p.Plugins, err = stringsList(values["plugins"], label+" plugins"); err != nil {
-		return p, err
-	}
-	if p.Agents, err = agents(values["agents"]); err != nil {
-		return p, err
-	}
-	return p, nil
-}
-
-// parseHosts parses and validates a hosts availability list.
-func parseHosts(node *yaml.Node, label string) ([]string, error) {
-	hosts, err := stringsList(node, label+" hosts")
-	if err != nil {
-		return nil, err
-	}
-	for _, host := range hosts {
-		if err := validName("hosts entry", host); err != nil {
-			return nil, err
-		}
-	}
-	return hosts, nil
-}
-
 // parseMachines parses the per-machine overlay map. Overlays accept the same
-// composition keys as profiles but never nest hosts, machines, or extends.
+// composition keys as the document but never nest machines.
 func parseMachines(node *yaml.Node, label string) (map[string]MachineOverlay, error) {
 	if node == nil {
 		return nil, nil
@@ -633,257 +506,6 @@ func parseMachines(node *yaml.Node, label string) (map[string]MachineOverlay, er
 		out[name] = overlay
 	}
 	return out, nil
-}
-
-// ResolveFromDir resolves profiles from YAML files or profile directories when
-// the profiles directory contains them. Otherwise it falls back to inline
-// profiles already parsed from ocp.yaml.
-func (doc *Document) ResolveFromDir(sourceDir string) ([]Profile, error) {
-	return doc.ResolveFromDirForMachine(sourceDir, "")
-}
-
-// ResolveFromDirForMachine resolves profiles for a machine, applying host
-// availability filtering and per-machine overlays.
-func (doc *Document) ResolveFromDirForMachine(sourceDir, machine string) ([]Profile, error) {
-	specs, err := doc.profileSpecs(sourceDir)
-	if err != nil {
-		return nil, err
-	}
-	return resolveProfiles(doc, specs, machine)
-}
-
-// profileSpecs returns the unresolved profile declarations for a source:
-// profile files or directories when the profiles directory has them,
-// otherwise the inline profiles from ocp.yaml (or the implicit default).
-func (doc *Document) profileSpecs(sourceDir string) (map[string]ProfileSpec, error) {
-	doc.SourceDir = sourceDir
-
-	profilesDir := filepath.Join(sourceDir, "profiles")
-	entries, err := os.ReadDir(profilesDir)
-	if err == nil {
-		var hasFileProfiles bool
-		for _, e := range entries {
-			if e.IsDir() || strings.HasSuffix(e.Name(), ".yaml") || strings.HasSuffix(e.Name(), ".yml") {
-				hasFileProfiles = true
-				break
-			}
-		}
-		if hasFileProfiles {
-			if doc.profilesDeclared {
-				return nil, errors.New("inline profiles and profiles directory cannot be used together")
-			}
-			return loadFileProfiles(profilesDir)
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("read profiles directory: %w", err)
-	}
-
-	if !doc.profilesDeclared {
-		return implicitProfiles, nil
-	}
-	return doc.Profiles, nil
-}
-
-func loadFileProfiles(profilesDir string) (map[string]ProfileSpec, error) {
-	entries, err := os.ReadDir(profilesDir)
-	if err != nil {
-		return nil, err
-	}
-
-	result := make(map[string]ProfileSpec)
-	profileFiles := make(map[string]string)
-	for _, e := range entries {
-		entryName := e.Name()
-		base, filePath, guidePath, filesRel := "", "", "", ""
-		displayName := entryName
-		if e.Type()&os.ModeSymlink != 0 {
-			if strings.HasSuffix(entryName, ".yaml") || strings.HasSuffix(entryName, ".yml") {
-				return nil, fmt.Errorf("profile file %q must be a regular file", entryName)
-			}
-			return nil, fmt.Errorf("profile entry %q must not be a symlink", entryName)
-		}
-		if e.IsDir() {
-			base = entryName
-			if err := validName("profile directory", base); err != nil {
-				return nil, err
-			}
-			filePath = filepath.Join(profilesDir, entryName, "profile.yaml")
-			displayName = filePath
-			guidePath = filepath.Join("profiles", entryName, "guide.md")
-			filesRel = filepath.Join("profiles", entryName, "files")
-		} else {
-			ext := filepath.Ext(entryName)
-			if ext != ".yaml" && ext != ".yml" {
-				continue
-			}
-			base = strings.TrimSuffix(entryName, ext)
-			if err := validName("profile file", base); err != nil {
-				return nil, err
-			}
-			filePath = filepath.Join(profilesDir, entryName)
-		}
-		info, err := os.Lstat(filePath)
-		if err != nil {
-			return nil, fmt.Errorf("inspect profile file %q: %w", displayName, err)
-		}
-		if !info.Mode().IsRegular() {
-			return nil, fmt.Errorf("profile file %q must be a regular file", displayName)
-		}
-		if previous, exists := profileFiles[base]; exists {
-			return nil, fmt.Errorf("duplicate profile %q from %q and %q", base, previous, entryName)
-		}
-
-		data, err := os.ReadFile(filePath)
-		if err != nil {
-			return nil, fmt.Errorf("read profile file %q: %w", displayName, err)
-		}
-
-		var node yaml.Node
-		if err := yaml.Unmarshal(data, &node); err != nil {
-			return nil, fmt.Errorf("parse profile file %q: %w", displayName, err)
-		}
-		if len(node.Content) != 1 || node.Content[0].Kind != yaml.MappingNode {
-			return nil, fmt.Errorf("profile file %q must be a YAML mapping", displayName)
-		}
-
-		spec, err := parseProfileSpec(node.Content[0], "profile file "+base)
-		if err != nil {
-			return nil, err
-		}
-		if guidePath != "" {
-			if _, err := os.Lstat(filepath.Join(filepath.Dir(filePath), "guide.md")); err == nil {
-				spec.Instructions = append([]string{guidePath}, spec.Instructions...)
-			} else if !errors.Is(err, os.ErrNotExist) {
-				return nil, fmt.Errorf("inspect profile guide %q: %w", guidePath, err)
-			}
-		}
-		if filesRel != "" {
-			if _, err := os.Lstat(filepath.Join(profilesDir, entryName, "files")); err == nil {
-				spec.FilesDirs = []string{filesRel}
-			} else if !errors.Is(err, os.ErrNotExist) {
-				return nil, fmt.Errorf("inspect profile files %q: %w", filesRel, err)
-			}
-		}
-		result[base] = spec
-		profileFiles[base] = entryName
-	}
-	return result, nil
-}
-
-func resolveProfiles(rootDoc *Document, fileProfiles map[string]ProfileSpec, machine string) ([]Profile, error) {
-	states := make(map[string]uint8, len(fileProfiles))
-	resolvedProfiles := make(map[string]Profile, len(fileProfiles))
-	// available tracks profiles visible on this machine after host filtering.
-	available := make(map[string]bool, len(fileProfiles))
-	var visit func(string) (Profile, error)
-
-	visit = func(name string) (Profile, error) {
-		switch states[name] {
-		case 1:
-			return Profile{}, fmt.Errorf("profile inheritance cycle at %q", name)
-		case 2:
-			return resolvedProfiles[name], nil
-		}
-		spec, exists := fileProfiles[name]
-		if !exists {
-			return Profile{}, fmt.Errorf("unknown profile %q", name)
-		}
-		states[name] = 1
-
-		base := compositionFromDocument(rootDoc)
-		profileSpec := cloneProfileSpec(spec)
-
-		ext := profileSpec.Extends
-		if ext != "" {
-			if _, ok := fileProfiles[ext]; !ok {
-				return Profile{}, fmt.Errorf("profile %q extends unknown profile %q", name, ext)
-			}
-			parent, err := visit(ext)
-			if err != nil {
-				return Profile{}, err
-			}
-			base = compositionFromResolved(parent)
-			if !available[ext] && machine != "" {
-				if containsHost(profileSpec.Hosts, machine) {
-					return Profile{}, fmt.Errorf("profile %q extends %q which is unavailable on machine %q", name, ext, machine)
-				}
-				available[name] = false
-				profile := resolved(name, mergeComposition(base, compositionFromProfile(profileSpec)))
-				states[name] = 2
-				resolvedProfiles[name] = profile
-				return profile, nil
-			}
-		}
-
-		merged := mergeComposition(base, compositionFromProfile(profileSpec))
-		if machine != "" {
-			if len(merged.hosts) != 0 && !containsHost(merged.hosts, machine) {
-				available[name] = false
-				profile := resolved(name, merged)
-				states[name] = 2
-				resolvedProfiles[name] = profile
-				return profile, nil
-			}
-			if overlay, ok := merged.machines[machine]; ok {
-				merged = mergeComposition(merged, compositionFromOverlay(overlay))
-			}
-		}
-		available[name] = true
-
-		profile := resolved(name, merged)
-		states[name] = 2
-		resolvedProfiles[name] = profile
-		return profile, nil
-	}
-
-	names := make([]string, 0, len(fileProfiles))
-	for name := range fileProfiles {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	profiles := make([]Profile, 0, len(names))
-	for _, name := range names {
-		profile, err := visit(name)
-		if err != nil {
-			return nil, err
-		}
-		if machine != "" && !available[name] {
-			continue
-		}
-		// Children inherit their parent's unfiltered lists, so disabled
-		// entries apply once, here, and a name disabled by an ancestor
-		// still matches in every descendant.
-		profile.Config = cloneMap(profile.Config)
-		applyDisabled(&profile)
-		profiles = append(profiles, profile)
-	}
-	return profiles, nil
-}
-
-func containsHost(hosts []string, machine string) bool {
-	for _, host := range hosts {
-		if host == machine {
-			return true
-		}
-	}
-	return false
-}
-
-func cloneProfileSpec(ps ProfileSpec) ProfileSpec {
-	return ProfileSpec{
-		Extends:      ps.Extends,
-		Hosts:        append([]string(nil), ps.Hosts...),
-		Machines:     cloneMachines(ps.Machines),
-		Config:       cloneMap(ps.Config),
-		Instructions: append([]string(nil), ps.Instructions...),
-		Skills:       append([]Skill(nil), ps.Skills...),
-		Plugins:      append([]string(nil), ps.Plugins...),
-		Agents:       cloneAgents(ps.Agents),
-		FilesDirs:    append([]string(nil), ps.FilesDirs...),
-		Claude:       cloneMap(ps.Claude),
-		Codex:        cloneMap(ps.Codex),
-		Disabled:     append([]string(nil), ps.Disabled...),
-	}
 }
 
 func agents(node *yaml.Node) (map[string]Agent, error) {
@@ -1228,166 +850,4 @@ func validName(kind, name string) error {
 // ValidMachineName reports whether name is usable as a machine identity.
 func ValidMachineName(name string) error {
 	return validName("machine", name)
-}
-
-// MigrateProfiles moves legacy inline profiles into profiles/*.yaml.
-// It returns false when the source has no inline profiles.
-func MigrateProfiles(sourceDir string) (bool, error) {
-	rootPath := filepath.Join(sourceDir, FileName)
-	doc, err := Load(rootPath)
-	if err != nil {
-		return false, err
-	}
-	if !doc.profilesDeclared {
-		return false, nil
-	}
-	if len(doc.Profiles) == 0 {
-		return false, errors.New("cannot migrate empty inline profiles")
-	}
-	if _, err := resolveProfiles(doc, doc.Profiles, ""); err != nil {
-		return false, err
-	}
-
-	data, err := os.ReadFile(rootPath)
-	if err != nil {
-		return false, err
-	}
-	var root yaml.Node
-	if err := yaml.Unmarshal(data, &root); err != nil {
-		return false, err
-	}
-	removeMappingKey(root.Content[0], "profiles")
-	rootData, err := yaml.Marshal(root.Content[0])
-	if err != nil {
-		return false, err
-	}
-	rootTemp, err := stagedFile(sourceDir, rootData, 0o600)
-	if err != nil {
-		return false, err
-	}
-	defer os.Remove(rootTemp)
-
-	profilesDir := filepath.Join(sourceDir, "profiles")
-	if info, statErr := os.Stat(profilesDir); statErr == nil {
-		if !info.IsDir() {
-			return false, fmt.Errorf("migration target %s is not a directory", profilesDir)
-		}
-		existing, loadErr := loadFileProfiles(profilesDir)
-		if loadErr != nil {
-			return false, loadErr
-		}
-		if len(existing) != 0 && !reflect.DeepEqual(normalizeProfileSpecs(existing), normalizeProfileSpecs(doc.Profiles)) {
-			return false, errors.New("cannot migrate inline profiles: profiles directory already contains a different layout")
-		}
-		if len(existing) == 0 {
-			if err := os.Remove(profilesDir); err != nil {
-				return false, fmt.Errorf("remove empty profiles directory: %w", err)
-			}
-		}
-	} else if !errors.Is(statErr, os.ErrNotExist) {
-		return false, statErr
-	}
-
-	if _, err := os.Stat(profilesDir); errors.Is(err, os.ErrNotExist) {
-		stagedDir, err := os.MkdirTemp(sourceDir, ".profiles-migrate-")
-		if err != nil {
-			return false, err
-		}
-		defer os.RemoveAll(stagedDir)
-		names := make([]string, 0, len(doc.Profiles))
-		for name := range doc.Profiles {
-			names = append(names, name)
-		}
-		sort.Strings(names)
-		for _, name := range names {
-			profileData, err := yaml.Marshal(doc.Profiles[name])
-			if err != nil {
-				return false, fmt.Errorf("marshal profile %q: %w", name, err)
-			}
-			if err := os.WriteFile(filepath.Join(stagedDir, name+".yaml"), profileData, 0o600); err != nil {
-				return false, fmt.Errorf("stage profile %q: %w", name, err)
-			}
-		}
-		if err := os.Rename(stagedDir, profilesDir); err != nil {
-			return false, fmt.Errorf("publish profiles directory: %w", err)
-		}
-	} else if err != nil {
-		return false, err
-	}
-
-	if err := os.Rename(rootTemp, rootPath); err != nil {
-		return false, fmt.Errorf("publish migrated %s: %w", FileName, err)
-	}
-	return true, nil
-}
-
-func normalizeProfileSpecs(profiles map[string]ProfileSpec) map[string]ProfileSpec {
-	out := make(map[string]ProfileSpec, len(profiles))
-	for name, profile := range profiles {
-		profile = cloneProfileSpec(profile)
-		if len(profile.Config) == 0 {
-			profile.Config = nil
-		}
-		if len(profile.Claude) == 0 {
-			profile.Claude = nil
-		}
-		if len(profile.Codex) == 0 {
-			profile.Codex = nil
-		}
-		if len(profile.Disabled) == 0 {
-			profile.Disabled = nil
-		}
-		if len(profile.Instructions) == 0 {
-			profile.Instructions = nil
-		}
-		if len(profile.Skills) == 0 {
-			profile.Skills = nil
-		}
-		if len(profile.Plugins) == 0 {
-			profile.Plugins = nil
-		}
-		if len(profile.Agents) == 0 {
-			profile.Agents = nil
-		} else {
-			for agentName, agent := range profile.Agents {
-				if len(agent.Config) == 0 {
-					agent.Config = nil
-					profile.Agents[agentName] = agent
-				}
-			}
-		}
-		out[name] = profile
-	}
-	return out
-}
-
-func removeMappingKey(node *yaml.Node, key string) {
-	for i := 0; i < len(node.Content); i += 2 {
-		if node.Content[i].Value == key {
-			node.Content = append(node.Content[:i], node.Content[i+2:]...)
-			return
-		}
-	}
-}
-
-func stagedFile(dir string, data []byte, mode os.FileMode) (string, error) {
-	f, err := os.CreateTemp(dir, ".ocp-migrate-")
-	if err != nil {
-		return "", err
-	}
-	name := f.Name()
-	if err = f.Chmod(mode); err == nil {
-		_, err = f.Write(data)
-	}
-	if err == nil {
-		err = f.Sync()
-	}
-	if closeErr := f.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		_ = os.Remove(name)
-		return "", err
-	}
-	return name, nil
 }

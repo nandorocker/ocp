@@ -50,17 +50,17 @@ func nativeTestAbsent(t *testing.T, path string) {
 	}
 }
 
-func nativeTestProfile() NativeProfile {
-	return NativeProfile{
+func nativeTestSetup() NativeSetup {
+	return NativeSetup{
 		Settings: map[string]any{"model": "managed"},
 		Files:    map[string][]byte{"agents/reviewer.md": []byte("managed agent\n"), "skills/check/SKILL.md": []byte("managed skill\n")},
 		Guide:    []byte("managed instructions\n"),
 	}
 }
 
-func nativeTestInstall(t *testing.T, p Paths, harness, profile string, rendered NativeProfile) {
+func nativeTestInstall(t *testing.T, p Paths, harness string, rendered NativeSetup) {
 	t.Helper()
-	plan, err := PlanNativeInstall(p, harness, profile, rendered)
+	plan, err := PlanNativeInstall(p, harness, rendered)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,8 +135,8 @@ func TestNativeInstallPreservesUnrelatedAndResetRestoresModel(t *testing.T) {
 			unrelated := nativeTestPath(t, p, harness, "files/agents/personal.md")
 			nativeTestWrite(t, unrelated, []byte("personal"))
 			before := nativeTestSnapshot(t, p.Home)
-			rendered := nativeTestProfile()
-			plan, err := PlanNativeInstall(p, harness, "first", rendered)
+			rendered := nativeTestSetup()
+			plan, err := PlanNativeInstall(p, harness, rendered)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -152,8 +152,8 @@ func TestNativeInstallPreservesUnrelatedAndResetRestoresModel(t *testing.T) {
 			if got := nativeTestRead(t, guidePath); !bytes.Equal(got, wantGuide) {
 				t.Errorf("installed guide = %q", got)
 			}
-			if active, err := NativeActiveProfile(p, harness); err != nil || active != "first" {
-				t.Errorf("active = %q, %v", active, err)
+			if installed, err := NativeInstalled(p, harness); err != nil || !installed {
+				t.Errorf("installed = %t, %v", installed, err)
 			}
 			// Unrelated edits after installation must also survive reset.
 			b := nativeTestRead(t, configPath)
@@ -176,8 +176,8 @@ func TestNativeInstallPreservesUnrelatedAndResetRestoresModel(t *testing.T) {
 				t.Errorf("unrelated agent = %q", got)
 			}
 			nativeTestAbsent(t, nativeStatePath(p, harness))
-			if active, err := NativeActiveProfile(p, harness); err != nil || active != "" {
-				t.Errorf("reset active = %q, %v", active, err)
+			if installed, err := NativeInstalled(p, harness); err != nil || installed {
+				t.Errorf("reset installed = %t, %v", installed, err)
 			}
 		})
 	}
@@ -188,9 +188,9 @@ func TestNativeConflictRefusesWrites(t *testing.T) {
 		for _, kind := range []string{"agent collision", "skill collision", "model edit", "agent edit", "skill edit", "guide edit"} {
 			t.Run(harness+"/"+kind, func(t *testing.T) {
 				p := nativeTestPaths(t)
-				rendered := nativeTestProfile()
+				rendered := nativeTestSetup()
 				if !strings.Contains(kind, "collision") {
-					nativeTestInstall(t, p, harness, "first", rendered)
+					nativeTestInstall(t, p, harness, rendered)
 				}
 				key := "files/agents/reviewer.md"
 				switch {
@@ -208,7 +208,7 @@ func TestNativeConflictRefusesWrites(t *testing.T) {
 				}
 				nativeTestWrite(t, path, data)
 				before := nativeTestSnapshot(t, p.Home)
-				if _, err := PlanNativeInstall(p, harness, "second", rendered); err == nil {
+				if _, err := PlanNativeInstall(p, harness, rendered); err == nil {
 					t.Error("install accepted unmanaged collision or edited ownership")
 				}
 				nativeTestUnchanged(t, p, before)
@@ -244,7 +244,7 @@ func TestNativeUnsafeDestinationSymlinks(t *testing.T) {
 					t.Fatal(err)
 				}
 				before := nativeTestSnapshot(t, p.Home)
-				if _, err := PlanNativeInstall(p, harness, "first", nativeTestProfile()); err == nil || !strings.Contains(err.Error(), "symlink") {
+				if _, err := PlanNativeInstall(p, harness, nativeTestSetup()); err == nil || !strings.Contains(err.Error(), "symlink") {
 					t.Errorf("expected symlink rejection, got %v", err)
 				}
 				nativeTestUnchanged(t, p, before)
@@ -257,7 +257,7 @@ func TestNativeStalePlanRefusesAllWrites(t *testing.T) {
 	for _, key := range []string{"config", "guide", "files/agents/reviewer.md", "state"} {
 		t.Run(key, func(t *testing.T) {
 			p := nativeTestPaths(t)
-			plan, err := PlanNativeInstall(p, "claude", "first", nativeTestProfile())
+			plan, err := PlanNativeInstall(p, "claude", nativeTestSetup())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -301,7 +301,7 @@ func TestNativeRecovery(t *testing.T) {
 		for _, completion := range []string{"none", "first", "all"} {
 			t.Run(harness+"/"+completion, func(t *testing.T) {
 				p := nativeTestPaths(t)
-				plan, err := PlanNativeInstall(p, harness, "first", nativeTestProfile())
+				plan, err := PlanNativeInstall(p, harness, nativeTestSetup())
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -312,7 +312,7 @@ func TestNativeRecovery(t *testing.T) {
 					n = len(plan.Changes)
 				}
 				nativeTestJournal(t, p, plan, n)
-				if _, err := PlanNativeInstall(p, harness, "second", nativeTestProfile()); err == nil {
+				if _, err := PlanNativeInstall(p, harness, nativeTestSetup()); err == nil {
 					t.Error("planning accepted pending update")
 				}
 				if err := RecoverNative(p, harness); err != nil {
@@ -336,7 +336,7 @@ func TestNativeRecoveryPreservesExternalEdits(t *testing.T) {
 	for _, edited := range []string{"completed", "remaining"} {
 		t.Run(edited, func(t *testing.T) {
 			p := nativeTestPaths(t)
-			plan, err := PlanNativeInstall(p, "claude", "first", nativeTestProfile())
+			plan, err := PlanNativeInstall(p, "claude", nativeTestSetup())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -358,10 +358,10 @@ func TestNativeRecoveryPreservesExternalEdits(t *testing.T) {
 func TestNativeUnknownHarness(t *testing.T) {
 	p := nativeTestPaths(t)
 	for name, call := range map[string]func() error{
-		"install": func() error { _, err := PlanNativeInstall(p, "unknown", "first", nativeTestProfile()); return err },
+		"install": func() error { _, err := PlanNativeInstall(p, "unknown", nativeTestSetup()); return err },
 		"reset":   func() error { _, err := PlanNativeReset(p, "unknown"); return err },
 		"recover": func() error { return RecoverNative(p, "unknown") },
-		"active":  func() error { _, err := NativeActiveProfile(p, "unknown"); return err },
+		"active":  func() error { _, err := NativeInstalled(p, "unknown"); return err },
 	} {
 		t.Run(name, func(t *testing.T) {
 			before := nativeTestSnapshot(t, p.Home)
@@ -384,7 +384,7 @@ func TestNativeExecutableSkillPermission(t *testing.T) {
 			if err := os.Chmod(script, 0o755); err != nil {
 				t.Fatal(err)
 			}
-			nativeTestInstall(t, p, harness, "first", NativeProfile{Skills: map[string]string{"check": source}})
+			nativeTestInstall(t, p, harness, NativeSetup{Skills: map[string]string{"check": source}})
 			for rel, mode := range map[string]os.FileMode{"SKILL.md": 0o600, "scripts/check.sh": 0o700} {
 				path := nativeTestPath(t, p, harness, "files/skills/check/"+rel)
 				info, err := os.Stat(path)
@@ -404,8 +404,8 @@ func TestNativeExecutableSkillPermission(t *testing.T) {
 
 func TestNativeCrossHarnessIndependentState(t *testing.T) {
 	p := nativeTestPaths(t)
-	nativeTestInstall(t, p, "claude", "claude-profile", nativeTestProfile())
-	nativeTestInstall(t, p, "codex", "codex-profile", nativeTestProfile())
+	nativeTestInstall(t, p, "claude", nativeTestSetup())
+	nativeTestInstall(t, p, "codex", nativeTestSetup())
 	codexBefore := map[string][]byte{}
 	for _, key := range []string{"config", "guide", "files/agents/reviewer.md", "files/skills/check/SKILL.md", "state"} {
 		path := nativeTestPath(t, p, "codex", key)
@@ -417,20 +417,20 @@ func TestNativeCrossHarnessIndependentState(t *testing.T) {
 			t.Errorf("reset claude changed %s", path)
 		}
 	}
-	if active, err := NativeActiveProfile(p, "codex"); err != nil || active != "codex-profile" {
-		t.Errorf("codex active = %q, %v", active, err)
+	if installed, err := NativeInstalled(p, "codex"); err != nil || !installed {
+		t.Errorf("codex installed = %t, %v", installed, err)
 	}
 	nativeTestReset(t, p, "codex")
 }
 
-func TestNativeProfileSwitchRemovesPriorFiles(t *testing.T) {
+func TestNativeUpdateRemovesPriorFiles(t *testing.T) {
 	for _, harness := range []string{"claude", "codex"} {
 		t.Run(harness, func(t *testing.T) {
 			p := nativeTestPaths(t)
-			first := nativeTestProfile()
-			nativeTestInstall(t, p, harness, "first", first)
-			second := NativeProfile{Settings: map[string]any{"model": "second"}, Files: map[string][]byte{"agents/new.md": []byte("new")}}
-			nativeTestInstall(t, p, harness, "second", second)
+			first := nativeTestSetup()
+			nativeTestInstall(t, p, harness, first)
+			second := NativeSetup{Settings: map[string]any{"model": "second"}, Files: map[string][]byte{"agents/new.md": []byte("new")}}
+			nativeTestInstall(t, p, harness, second)
 			for rel := range first.Files {
 				nativeTestAbsent(t, nativeTestPath(t, p, harness, "files/"+rel))
 			}
@@ -438,8 +438,8 @@ func TestNativeProfileSwitchRemovesPriorFiles(t *testing.T) {
 			if got := string(nativeTestRead(t, nativeTestPath(t, p, harness, "files/agents/new.md"))); got != "new" {
 				t.Errorf("new agent = %q", got)
 			}
-			if active, err := NativeActiveProfile(p, harness); err != nil || active != "second" {
-				t.Errorf("active = %q, %v", active, err)
+			if installed, err := NativeInstalled(p, harness); err != nil || !installed {
+				t.Errorf("installed = %t, %v", installed, err)
 			}
 			nativeTestReset(t, p, harness)
 			nativeTestAbsent(t, nativeTestPath(t, p, harness, "config"))
@@ -454,7 +454,7 @@ func TestNativeResetRestoresOriginallyEmptyFiles(t *testing.T) {
 			for _, key := range []string{"config", "guide"} {
 				nativeTestWrite(t, nativeTestPath(t, p, harness, key), []byte{})
 			}
-			nativeTestInstall(t, p, harness, "first", nativeTestProfile())
+			nativeTestInstall(t, p, harness, nativeTestSetup())
 			nativeTestReset(t, p, harness)
 			for _, key := range []string{"config", "guide"} {
 				if got := nativeTestRead(t, nativeTestPath(t, p, harness, key)); len(got) != 0 {

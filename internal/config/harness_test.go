@@ -58,8 +58,7 @@ func TestModelValidationAllScopes(t *testing.T) {
 			declaration = strings.ReplaceAll(declaration, "MODEL", model)
 			for _, text := range []string{
 				declaration,
-				"profiles:\n  main:\n" + indentHarnessYAML(declaration, 4),
-				"profiles:\n  main:\n    machines:\n      laptop:\n" + indentHarnessYAML(declaration, 8),
+				"machines:\n  laptop:\n" + indentHarnessYAML(declaration, 4),
 			} {
 				assertHarnessLoadError(t, "version: 1\n"+text)
 			}
@@ -93,7 +92,7 @@ agents:
 	}
 }
 
-func TestModelInheritance(t *testing.T) {
+func TestMachineModelReplacement(t *testing.T) {
 	for _, tc := range []struct {
 		base, child string
 		want        any
@@ -102,14 +101,10 @@ func TestModelInheritance(t *testing.T) {
 		{"openai/gpt-base", "{codex: gpt-child}", map[string]any{"codex": "gpt-child"}},
 		{"{codex: gpt-base}", "openai/gpt-child", "openai/gpt-child"},
 	} {
-		doc := loadText(t, "version: 1\nconfig:\n  model: "+tc.base+"\nagents:\n  worker:\n    model: "+tc.base+"\nprofiles:\n  parent: {}\n  child:\n    extends: parent\n    config:\n      model: "+tc.child+"\n    agents:\n      worker:\n        model: "+tc.child+"\n")
-		profiles, err := Resolve(doc)
-		if err != nil {
-			t.Fatal(err)
-		}
-		child := profiles[0]
-		if child.Name != "child" || !reflect.DeepEqual(child.Config["model"], tc.want) || !reflect.DeepEqual(child.Agents["worker"].Config["model"], tc.want) {
-			t.Fatalf("unexpected inherited model: %#v", child)
+		doc := loadText(t, "version: 1\nconfig:\n  model: "+tc.base+"\nagents:\n  worker:\n    model: "+tc.base+"\nmachines:\n  m:\n    config:\n      model: "+tc.child+"\n    agents:\n      worker:\n        model: "+tc.child+"\n")
+		child := doc.Resolve("m")
+		if !reflect.DeepEqual(child.Config["model"], tc.want) || !reflect.DeepEqual(child.Agents["worker"].Config["model"], tc.want) {
+			t.Fatalf("unexpected merged model: %#v", child)
 		}
 	}
 }
@@ -158,24 +153,19 @@ config:
   agent:
     native:
       model: {opencode: vendor/agent, codex: gpt-agent}
-profiles:
-  main:
-    machines:
-      laptop:
-        config:
-          model: {codex: gpt-machine}
-          agent:
-            native:
-              model: {codex: gpt-machine-agent}
+machines:
+  laptop:
+    config:
+      model: {codex: gpt-machine}
+      agent:
+        native:
+          model: {codex: gpt-machine-agent}
 `)
-	profiles, err := ResolveForMachine(doc, "laptop")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, want := profiles[0].Config["model"], (map[string]any{"opencode": "vendor/base", "codex": "gpt-machine"}); !reflect.DeepEqual(got, want) {
+	setup := doc.Resolve("laptop")
+	if got, want := setup.Config["model"], (map[string]any{"opencode": "vendor/base", "codex": "gpt-machine"}); !reflect.DeepEqual(got, want) {
 		t.Fatalf("machine model = %#v, want %#v", got, want)
 	}
-	agent := profiles[0].Config["agent"].(map[string]any)["native"].(map[string]any)
+	agent := setup.Config["agent"].(map[string]any)["native"].(map[string]any)
 	if got, want := agent["model"], (map[string]any{"opencode": "vendor/agent", "codex": "gpt-machine-agent"}); !reflect.DeepEqual(got, want) {
 		t.Fatalf("machine agent model = %#v, want %#v", got, want)
 	}
@@ -213,9 +203,6 @@ machines:
     claude:
       env:
         ANTHROPIC_MODEL: glm-local
-profiles:
-  default: {}
-  deep:
     codex:
       model_providers:
         zai: {base_url: "https://p.test/v1", env_key: ZAI_KEY}
@@ -227,23 +214,16 @@ profiles:
 	if err != nil {
 		t.Fatal(err)
 	}
-	profiles, err := d.ResolveFromDirForMachine(dir, "cosmonaut")
-	if err != nil {
-		t.Fatal(err)
-	}
-	byName := map[string]Profile{}
-	for _, p := range profiles {
-		byName[p.Name] = p
-	}
-	env := byName["default"].Claude["env"].(map[string]any)
+	mac, other := d.Resolve("cosmonaut"), d.Resolve("windy")
+	env := mac.Claude["env"].(map[string]any)
 	if env["ANTHROPIC_BASE_URL"] != "https://api.z.ai/api/anthropic" || env["ANTHROPIC_MODEL"] != "glm-local" {
-		t.Fatalf("machine overlay not merged: %v", byName["default"].Claude)
+		t.Fatalf("machine overlay not merged: %v", mac.Claude)
 	}
-	if byName["deep"].Codex["model_provider"] != "zai" || byName["deep"].Codex["model_providers"] == nil {
-		t.Fatalf("profile block not merged with root: %v", byName["deep"].Codex)
+	if mac.Codex["model_provider"] != "zai" || mac.Codex["model_providers"] == nil {
+		t.Fatalf("machine codex block not merged: %v", mac.Codex)
 	}
-	if _, has := byName["default"].Codex["model_providers"]; has {
-		t.Fatal("profile block leaked into another profile")
+	if _, has := other.Codex["model_providers"]; has {
+		t.Fatal("machine block leaked into another machine")
 	}
 	for name, bad := range map[string]string{
 		"unknown key":      "claude: {permissions: {}}\n",

@@ -12,38 +12,25 @@ package main
 
 var theme = map[string]string{
 	// structure
-	"title": "1",   // profile / root names
-	"tree":  "2",   // │ ├── └── guides
 	"kind":  "1;2", // section headers: skills, plugins, mcp…
-	"label": "2",   // row labels in the overview (model, plugins…)
-	"dim":   "2",   // secondary text, notes
+	"label": "2",   // row labels (machines, model)
+	"dim":   "2",   // secondary text, notes, disabled entries
 	"count": "36",  // "84 skills"
 
-	// profile state
-	"active":          "1;32", // the * marker and "active" word
-	"extends":         "34",   // "extends default"
+	// where an entry came from (right-hand column); shared entries carry no mark
 	"machine":         "35",   // machine name, always purple
 	"machine.current": "1;35", // the machine you are on: same purple, bold
 
-	// where an entry came from (right-hand column); entries a profile declares
-	// itself carry no mark
-	"origin.global":          "36",
-	"origin.extends":         "34",
-	"origin.machine":         "35",
-	"origin.machine.current": "1;35", // the machine you are on, bold
-
 	// what an entry is
-	"src.repo":   "0",  // git repo, e.g. anthropics/skills (git is the default, unlabeled)
+	"src.repo":   "",   // git repo, e.g. anthropics/skills (git is the default, unlabeled)
 	"src.local":  "33", // local
 	"src.npm":    "31", // npm
 	"src.remote": "32", // mcp remote
 	"src.stdio":  "32", // mcp local command
 
-	// an entry that replaces a value inherited from root or a parent profile
-	"override": "33", // the * mark on an entry that replaces an inherited value
+	// an entry that replaces a shared value
+	"override": "33",
 
 	// notices
-	"warn":  "33",
-	"ok":    "32",
-	"muted": "2;3", // disabled / greyed entries
+	"warn": "33",
 }

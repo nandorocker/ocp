@@ -112,18 +112,15 @@ func adoptionConflicts(p ocp.Paths, dir string, harnesses []string) []string {
 	if err != nil {
 		return []string{err.Error()}
 	}
-	profiles, err := doc.ResolveFromDir(dir)
-	if err != nil || len(profiles) == 0 {
-		return nil
-	}
+	setup := doc.Resolve("")
 	var out []string
 	for _, h := range harnesses {
 		if h == "opencode" {
 			continue
 		}
-		rendered, err := ocp.PrepareNativeProfile(dir, profiles[0], h, "", nil)
+		rendered, err := ocp.PrepareNative(dir, setup, h, "", nil)
 		if err == nil {
-			_, err = ocp.PlanNativeInstall(p, h, profiles[0].Name, rendered)
+			_, err = ocp.PlanNativeInstall(p, h, rendered)
 		}
 		if found := conflictLines(h, err); found != nil {
 			out = append(out, found...)
@@ -145,34 +142,29 @@ func loadAdoptSource(s *ocp.State, out *ocp.AdoptSource) error {
 	if err != nil {
 		return err
 	}
-	ex, err := doc.ExplainFromDir(source)
-	if err != nil {
-		return err
+	setup := doc.Resolve("")
+	for _, sk := range setup.DisabledSkills {
+		out.Skills[sk.Name()] = true
 	}
-	for _, v := range ex.Profiles {
-		profile := v.Profile
-		for _, sk := range append(append([]config.Skill(nil), profile.Skills...), profile.DisabledSkills...) {
+	shared := config.MachineOverlay{Config: setup.Config, Skills: setup.Skills, Instructions: setup.Instructions}
+	for _, layer := range append([]config.MachineOverlay{shared}, machineOverlays(setup)...) {
+		for _, sk := range layer.Skills {
 			out.Skills[sk.Name()] = true
 		}
-		for _, inst := range profile.Instructions {
+		for _, inst := range layer.Instructions {
 			if b, err := os.ReadFile(filepath.Join(source, inst)); err == nil {
 				out.Instructions[inst] = b
 			}
 		}
-		for _, overlay := range append([]config.MachineOverlay{{Config: profile.Config}}, machineOverlays(profile)...) {
-			if mcp, ok := overlay.Config["mcp"].(map[string]any); ok {
-				for name, v := range mcp {
-					if servers, ok := v.(map[string]any); ok && name == "servers" {
-						for server := range servers {
-							out.MCP[server] = true
-						}
-					} else if spec, ok := v.(map[string]any); ok && spec["type"] != nil {
-						out.MCP[name] = true
+		if mcp, ok := layer.Config["mcp"].(map[string]any); ok {
+			for name, v := range mcp {
+				if servers, ok := v.(map[string]any); ok && name == "servers" {
+					for server := range servers {
+						out.MCP[server] = true
 					}
+				} else if spec, ok := v.(map[string]any); ok && spec["type"] != nil {
+					out.MCP[name] = true
 				}
-			}
-			for _, sk := range overlay.Skills {
-				out.Skills[sk.Name()] = true
 			}
 		}
 	}
@@ -185,7 +177,7 @@ func loadAdoptSource(s *ocp.State, out *ocp.AdoptSource) error {
 	return nil
 }
 
-func machineOverlays(p config.Profile) []config.MachineOverlay {
+func machineOverlays(p config.Setup) []config.MachineOverlay {
 	names := make([]string, 0, len(p.Machines))
 	for name := range p.Machines {
 		names = append(names, name)

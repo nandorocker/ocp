@@ -40,7 +40,7 @@ func configureHarness(f *flag.FlagSet, o *harnessOptions) {
 	f.BoolVar(&o.preview, "preview", false, "preview compatibility and native file changes without writing")
 }
 
-func parseHarness(name string, args []string, use bool) (harnessOptions, string, error) {
+func parseHarness(name string, args []string) (harnessOptions, error) {
 	var o harnessOptions
 	f := flag.NewFlagSet(name, flag.ContinueOnError)
 	f.SetOutput(io.Discard)
@@ -49,22 +49,13 @@ func parseHarness(name string, args []string, use bool) (harnessOptions, string,
 	if name == "apply" {
 		f.BoolVar(&o.recover, "recover", false, "resume an interrupted native update; requires --harness")
 	}
-	if use && len(args) > 0 && !strings.HasPrefix(args[0], "-") {
-		args = append(append([]string(nil), args[1:]...), args[0])
-	}
 	if err := f.Parse(args); err != nil {
-		return o, "", commandUsageError(name, err)
-	}
-	if use {
-		if f.NArg() != 1 {
-			return o, "", commandUsageError(name, errors.New("use requires exactly one profile"))
-		}
-		return o, f.Arg(0), nil
+		return o, commandUsageError(name, err)
 	}
 	if f.NArg() != 0 {
-		return o, "", commandUsageError(name, errors.New("unexpected arguments"))
+		return o, commandUsageError(name, errors.New("unexpected arguments"))
 	}
-	return o, "", nil
+	return o, nil
 }
 
 func sourceDocument(s *ocp.State) (*config.Document, error) {
@@ -77,7 +68,7 @@ func multiHarness(d *config.Document, o harnessOptions) bool {
 
 // refreshHarnesses resolves and preflights all selected targets before native
 // writes. Explicit target incompatibility aborts the entire invocation.
-func (r *Runner) refreshHarnesses(p ocp.Paths, s *ocp.State, d *config.Document, o harnessOptions, wanted string, bootstrap bool) error {
+func (r *Runner) refreshHarnesses(p ocp.Paths, s *ocp.State, d *config.Document, o harnessOptions, bootstrap bool) error {
 	targets := d.EnabledHarnesses()
 	explicit := len(o.targets) > 0
 	if explicit {
@@ -89,83 +80,35 @@ func (r *Runner) refreshHarnesses(p ocp.Paths, s *ocp.State, d *config.Document,
 	if o.recover {
 		return r.recoverHarnesses(p, o)
 	}
-	profiles, err := d.ResolveFromDirForMachine(s.Source, s.Machine)
-	if err != nil {
-		return err
-	}
-	if len(profiles) == 0 {
-		return errors.New("configuration resolves no profiles")
-	}
-	byName := map[string]config.Profile{}
-	for _, profile := range profiles {
-		byName[profile.Name] = profile
-	}
-	if wanted != "" {
-		if _, ok := byName[wanted]; !ok {
-			return fmt.Errorf("unknown profile %q", wanted)
-		}
-	}
+	setup := d.Resolve(s.Machine)
 	type selection struct {
 		harness  string
-		profile  config.Profile
-		rendered ocp.NativeProfile
+		rendered ocp.NativeSetup
 		plan     ocp.NativeInstallPlan
 		openCode *ocp.OpenCodeInstallPlan
 		skip     bool
 	}
 	var selected []selection
 	var skipped []string
-	compatible := func(profile config.Profile, h string) (ocp.NativeProfile, error) {
-		if h == "opencode" {
-			return ocp.NativeProfile{}, ocp.ValidateOpenCodeProfile(s.Source, profile)
-		}
-		// Check model/settings compatibility before Git skill materialization.
-		profile.Skills = nil
-		return ocp.PrepareNativeProfile(s.Source, profile, h, s.Machine, nil)
-	}
 	for _, h := range targets {
-		name := wanted
-		if name == "" {
-			if h == "opencode" {
-				name, err = ocp.ActiveProfile(p)
-			} else {
-				name, err = ocp.NativeActiveProfile(p, h)
-			}
-			if err != nil {
-				return err
-			}
-		}
-		if name == "" {
-			if _, ok := byName["default"]; ok {
-				name = "default"
-			} else {
-				for _, profile := range profiles {
-					if _, err := compatible(profile, h); err == nil {
-						name = profile.Name
-						break
-					}
-				}
-				if name == "" {
-					name = profiles[0].Name
-				}
-			}
-		}
-		profile, exists := byName[name]
-		var rendered ocp.NativeProfile
-		if !exists {
-			err = fmt.Errorf("selected profile %q is no longer available; select another with ocp use", name)
+		var err error
+		if h == "opencode" {
+			err = ocp.ValidateOpenCode(s.Source, setup)
 		} else {
-			rendered, err = compatible(profile, h)
+			// Check compatibility before Git skill materialization.
+			withoutSkills := setup
+			withoutSkills.Skills = nil
+			_, err = ocp.PrepareNative(s.Source, withoutSkills, h, s.Machine, nil)
 		}
 		if err != nil {
-			reason := fmt.Sprintf("%s: skipped — profile %q: %v; unchanged", h, name, err)
+			reason := fmt.Sprintf("%s: skipped — %v; unchanged", h, err)
 			if explicit {
 				return errors.New(reason)
 			}
 			skipped = append(skipped, reason)
 			continue
 		}
-		selected = append(selected, selection{harness: h, profile: profile, rendered: rendered})
+		selected = append(selected, selection{harness: h})
 	}
 	for _, message := range skipped {
 		fmt.Fprintln(r.Out, message)
@@ -173,21 +116,9 @@ func (r *Runner) refreshHarnesses(p ocp.Paths, s *ocp.State, d *config.Document,
 	if len(selected) == 0 {
 		return errors.New("no compatible harnesses to update")
 	}
-	// Prepare only selected profiles' skills, never mutate canonical lock state in
-	// preview mode. Git checkouts are populated only after compatibility preflight.
-	var gitSkills []config.Skill
-	for _, item := range selected {
-		gitSkills = append(append(gitSkills, item.profile.Skills...), item.profile.DisabledSkills...)
-		if item.harness == "opencode" {
-			// Preserve the existing generated-profile/run surface, not just the
-			// selected profile, when explicitly updating OpenCode.
-			for _, profile := range profiles {
-				if ocp.ValidateOpenCodeProfile(s.Source, profile) == nil {
-					gitSkills = append(gitSkills, profile.Skills...)
-				}
-			}
-		}
-	}
+	// Never mutate canonical lock state in preview mode. Git checkouts are
+	// populated only after compatibility preflight.
+	gitSkills := append(append([]config.Skill(nil), setup.Skills...), setup.DisabledSkills...)
 	provider, _, err := skills.Prepare(s.Source, p.Data, gitSkills, bootstrap && !o.preview)
 	if err != nil {
 		return err
@@ -202,7 +133,7 @@ func (r *Runner) refreshHarnesses(p ocp.Paths, s *ocp.State, d *config.Document,
 	for i := range selected {
 		item := &selected[i]
 		if item.harness == "opencode" {
-			item.openCode, err = ocp.PrepareOpenCodeInstall(p, s.Source, item.profile, provider, *s, o.force)
+			item.openCode, err = ocp.PrepareOpenCodeInstall(p, s.Source, setup, provider, *s, o.force)
 			if d := new(ocp.DriftError); errors.As(err, &d) {
 				conflicts = append(conflicts, "opencode: "+d.Error()+"; move the edits into the source, then rerun with --force")
 				continue
@@ -213,16 +144,16 @@ func (r *Runner) refreshHarnesses(p ocp.Paths, s *ocp.State, d *config.Document,
 			defer item.openCode.Close()
 			continue
 		}
-		item.rendered, err = ocp.PrepareNativeProfile(s.Source, item.profile, item.harness, s.Machine, provider)
+		item.rendered, err = ocp.PrepareNative(s.Source, setup, item.harness, s.Machine, provider)
 		if err != nil {
 			if explicit {
 				return fmt.Errorf("%s: %w", item.harness, err)
 			}
-			fmt.Fprintf(r.Out, "%s: skipped — profile %q: %v; unchanged\n", item.harness, item.profile.Name, err)
+			fmt.Fprintf(r.Out, "%s: skipped — %v; unchanged\n", item.harness, err)
 			item.skip = true
 			continue
 		}
-		item.plan, err = ocp.PlanNativeInstall(p, item.harness, item.profile.Name, item.rendered)
+		item.plan, err = ocp.PlanNativeInstall(p, item.harness, item.rendered)
 		if found := conflictLines(item.harness, err); found != nil {
 			conflicts = append(conflicts, found...)
 			continue
@@ -259,7 +190,12 @@ func (r *Runner) refreshHarnesses(p ocp.Paths, s *ocp.State, d *config.Document,
 			continue
 		}
 		if o.preview {
-			fmt.Fprintf(r.Out, "%s: would apply %s\n", item.harness, item.profile.Name)
+			outcome := "would be updated"
+			if item.openCode != nil && item.openCode.Unchanged ||
+				item.openCode == nil && len(item.plan.Changes)+len(item.plan.MCPChanges()) == 0 {
+				outcome = "no changes"
+			}
+			fmt.Fprintf(r.Out, "%s: %s\n", item.harness, outcome)
 			for _, change := range item.plan.Changes {
 				fmt.Fprintf(r.Out, "  %s\n", change.Key)
 			}
@@ -279,7 +215,7 @@ func (r *Runner) refreshHarnesses(p ocp.Paths, s *ocp.State, d *config.Document,
 		if err != nil {
 			return fmt.Errorf("%s update failed (earlier targets may already be updated): %w", item.harness, err)
 		}
-		fmt.Fprintf(r.Out, "%s: active profile %s\n", item.harness, item.profile.Name)
+		fmt.Fprintf(r.Out, "%s: applied\n", item.harness)
 		for _, warning := range append(item.rendered.Warnings, item.plan.Warnings...) {
 			r.c.Warning(warning)
 		}
@@ -337,12 +273,12 @@ func (r *Runner) recoverHarnesses(p ocp.Paths, o harnessOptions) error {
 
 func (r *Runner) nativeSelections(p ocp.Paths) error {
 	for _, h := range []string{"claude", "codex"} {
-		name, err := ocp.NativeActiveProfile(p, h)
+		installed, err := ocp.NativeInstalled(p, h)
 		if err != nil {
 			return err
 		}
-		if name != "" {
-			fmt.Fprintf(r.Out, "%s: %s\n", h, name)
+		if installed {
+			fmt.Fprintf(r.Out, "%s: installed\n", h)
 		}
 	}
 	return nil
@@ -355,11 +291,11 @@ func (r *Runner) resetHarnesses(p ocp.Paths, targets []string, preview bool) err
 		if h == "opencode" {
 			continue
 		}
-		name, err := ocp.NativeActiveProfile(p, h)
+		installed, err := ocp.NativeInstalled(p, h)
 		if err != nil {
 			return err
 		}
-		if name == "" {
+		if !installed {
 			continue
 		}
 		plan, err := ocp.PlanNativeReset(p, h)
@@ -401,37 +337,31 @@ func (r *Runner) harnessStatus(p ocp.Paths, s *ocp.State, doc *config.Document) 
 		enabled[h] = true
 	}
 	for _, h := range []string{"opencode", "claude", "codex"} {
-		var name string
-		var err error
-		if h == "opencode" {
-			name, err = ocp.ActiveProfile(p)
-		} else {
-			name, err = ocp.NativeActiveProfile(p, h)
-		}
+		installed, err := harnessInstalled(p, h)
 		if err != nil {
 			return err
 		}
-		if !enabled[h] && name == "" {
+		if !enabled[h] && !installed {
 			continue
 		}
-		if name == "" {
-			name = "none"
+		state := "not installed"
+		if installed {
+			state = "installed"
+			if !enabled[h] {
+				state += " (disabled; retained)"
+			}
 		}
-		if !enabled[h] {
-			name += " (disabled; retained)"
-		}
-		fmt.Fprintf(r.Out, "%s: %s\n", h, name)
+		fmt.Fprintf(r.Out, "%s: %s\n", h, state)
 	}
-	profiles, err := doc.ResolveFromDirForMachine(s.Source, s.Machine)
-	if err != nil {
-		return err
-	}
-	var names []string
-	for _, profile := range profiles {
-		names = append(names, profile.Name)
-	}
-	fmt.Fprintf(r.Out, "Profiles: %s\n", strings.Join(names, ", "))
 	return nil
+}
+
+// harnessInstalled reports whether a harness runs OCP's setup.
+func harnessInstalled(p ocp.Paths, h string) (bool, error) {
+	if h == "opencode" {
+		return ocp.OpenCodeInstalled(p), nil
+	}
+	return ocp.NativeInstalled(p, h)
 }
 
 // The native harness APIs intentionally do not redirect these homes. Respect

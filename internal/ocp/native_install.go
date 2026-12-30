@@ -45,7 +45,9 @@ type nativeFile struct {
 }
 
 type nativeState struct {
-	Version               int
+	Version int
+	// Profile marks an installation; it is empty when nothing is installed.
+	// Older versions of OCP stored the active profile here.
 	Profile               string
 	Keys                  []nativeKey
 	Files                 map[string]nativeFile
@@ -217,10 +219,10 @@ func loadNativeState(p Paths, harness string) (nativeState, error) {
 	return s, nil
 }
 
-// NativeActiveProfile returns the native profile recorded by OCP, if installed.
-func NativeActiveProfile(p Paths, harness string) (string, error) {
+// NativeInstalled reports whether OCP's setup is installed in a harness.
+func NativeInstalled(p Paths, harness string) (bool, error) {
 	s, err := loadNativeState(p, harness)
-	return s.Profile, err
+	return s.Profile != "", err
 }
 
 func nativeSettings(data []byte, harness string) (map[string]any, error) {
@@ -320,15 +322,15 @@ func guideBlock(guide []byte) []byte {
 }
 
 // PlanNativeInstall validates every affected native file without writing it.
-func PlanNativeInstall(p Paths, harness, profile string, rendered NativeProfile) (NativeInstallPlan, error) {
-	return planNative(p, harness, profile, rendered, false)
+func PlanNativeInstall(p Paths, harness string, rendered NativeSetup) (NativeInstallPlan, error) {
+	return planNative(p, harness, rendered, false)
 }
 
 func PlanNativeReset(p Paths, harness string) (NativeInstallPlan, error) {
-	return planNative(p, harness, "", NativeProfile{}, true)
+	return planNative(p, harness, NativeSetup{}, true)
 }
 
-func planNative(p Paths, harness, profile string, rendered NativeProfile, reset bool) (NativeInstallPlan, error) {
+func planNative(p Paths, harness string, rendered NativeSetup, reset bool) (NativeInstallPlan, error) {
 	plan := NativeInstallPlan{Harness: harness}
 	if _, err := nativeRoot(p, harness); err != nil {
 		return plan, err
@@ -362,7 +364,10 @@ func planNative(p Paths, harness, profile string, rendered NativeProfile, reset 
 			conflicts.add("Codex AGENTS.override.md would hide the OCP guide; remove the override or omit shared instructions")
 		}
 	}
-	next := nativeState{Version: nativeStateVersion, Profile: profile, Files: map[string]nativeFile{}}
+	next := nativeState{Version: nativeStateVersion, Files: map[string]nativeFile{}}
+	if !reset {
+		next.Profile = setupDir
+	}
 	add := func(key string, after []byte, afterExists bool, mode uint32) error {
 		if !afterExists {
 			after = nil

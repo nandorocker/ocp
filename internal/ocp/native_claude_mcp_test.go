@@ -69,7 +69,7 @@ func TestClaudeMCPInstallSwitchAndReset(t *testing.T) {
 	nativeTestWrite(t, claudeJSONPath(p), []byte(`{"userID":"u","mcpServers":{"mine":{"type":"http","url":"https://mine.test"},"shared":{"type":"http","url":"https://shared.test"}}}`))
 	a := map[string]any{"type": "stdio", "command": "npx", "args": []any{"a"}}
 	shared := map[string]any{"type": "http", "url": "https://shared.test"}
-	applyNative(t, p, "claude", NativeProfile{MCP: map[string]any{"a": a, "shared": shared}})
+	applyNative(t, p, "claude", NativeSetup{MCP: map[string]any{"a": a, "shared": shared}})
 	got := claudeServers(t, p)
 	if !nativeEqual(got, map[string]any{"mine": hand, "shared": shared, "a": a}) {
 		t.Fatalf("installed = %v", got)
@@ -77,9 +77,9 @@ func TestClaudeMCPInstallSwitchAndReset(t *testing.T) {
 	if *calls != 1 {
 		t.Fatalf("identical server was not adopted without a call: %d calls", *calls)
 	}
-	// Switch profiles: a changes, shared is no longer wanted but was adopted.
+	// Update: a changes, shared is no longer wanted but was adopted.
 	a2 := map[string]any{"type": "stdio", "command": "npx", "args": []any{"a2"}}
-	applyNative(t, p, "claude", NativeProfile{MCP: map[string]any{"a": a2}})
+	applyNative(t, p, "claude", NativeSetup{MCP: map[string]any{"a": a2}})
 	if got := claudeServers(t, p); !nativeEqual(got, map[string]any{"mine": hand, "shared": shared, "a": a2}) {
 		t.Fatalf("after switch = %v", got)
 	}
@@ -98,13 +98,13 @@ func TestClaudeMCPConflictsAndExternalEdits(t *testing.T) {
 	p := nativeTestPaths(t)
 	nativeTestWrite(t, claudeJSONPath(p), []byte(`{"mcpServers":{"x":{"type":"http","url":"https://other.test"}}}`))
 	want := map[string]any{"x": map[string]any{"type": "http", "url": "https://x.test"}}
-	if _, err := PlanNativeInstall(p, "claude", "default", NativeProfile{MCP: want}); err == nil || !strings.Contains(err.Error(), "not owned by OCP") {
+	if _, err := PlanNativeInstall(p, "claude", NativeSetup{MCP: want}); err == nil || !strings.Contains(err.Error(), "not owned by OCP") {
 		t.Fatalf("conflict = %v", err)
 	}
 	p2 := nativeTestPaths(t)
-	applyNative(t, p2, "claude", NativeProfile{MCP: want})
+	applyNative(t, p2, "claude", NativeSetup{MCP: want})
 	nativeTestWrite(t, claudeJSONPath(p2), []byte(`{"mcpServers":{"x":{"type":"http","url":"https://edited.test"}}}`))
-	if _, err := PlanNativeInstall(p2, "claude", "default", NativeProfile{MCP: want}); err == nil || !strings.Contains(err.Error(), "changed outside OCP") {
+	if _, err := PlanNativeInstall(p2, "claude", NativeSetup{MCP: want}); err == nil || !strings.Contains(err.Error(), "changed outside OCP") {
 		t.Fatalf("external edit = %v", err)
 	}
 }
@@ -113,7 +113,7 @@ func TestClaudeMCPRecoveryReplaysOperations(t *testing.T) {
 	withFakeClaude(t)
 	p := nativeTestPaths(t)
 	want := map[string]any{"a": map[string]any{"type": "http", "url": "https://a.test"}, "b": map[string]any{"type": "http", "url": "https://b.test"}}
-	plan, err := PlanNativeInstall(p, "claude", "default", NativeProfile{MCP: want})
+	plan, err := PlanNativeInstall(p, "claude", NativeSetup{MCP: want})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +130,7 @@ func TestClaudeMCPRecoveryReplaysOperations(t *testing.T) {
 	if err := ApplyNativePlan(p, plan); err == nil {
 		t.Fatal("interrupted apply succeeded")
 	}
-	if active, _ := NativeActiveProfile(p, "claude"); active != "" {
+	if installed, _ := NativeInstalled(p, "claude"); installed {
 		t.Fatal("state recorded before MCP servers were confirmed")
 	}
 	runClaude = failing
@@ -140,8 +140,8 @@ func TestClaudeMCPRecoveryReplaysOperations(t *testing.T) {
 	if got := claudeServers(t, p); !nativeEqual(got, want) {
 		t.Fatalf("after recovery = %v", got)
 	}
-	if active, _ := NativeActiveProfile(p, "claude"); active != "default" {
-		t.Fatalf("active after recovery = %q", active)
+	if installed, _ := NativeInstalled(p, "claude"); !installed {
+		t.Fatalf("installed after recovery = %t", installed)
 	}
 }
 
@@ -149,11 +149,11 @@ func TestClaudeMCPNeedsTheCLI(t *testing.T) {
 	withFakeClaude(t)
 	claudeCommand = func() (string, error) { return "", errors.New("not found") }
 	p := nativeTestPaths(t)
-	if _, err := PlanNativeInstall(p, "claude", "default", NativeProfile{MCP: map[string]any{"a": map[string]any{"type": "http", "url": "u"}}}); err == nil || !strings.Contains(err.Error(), "needs the claude command") {
+	if _, err := PlanNativeInstall(p, "claude", NativeSetup{MCP: map[string]any{"a": map[string]any{"type": "http", "url": "u"}}}); err == nil || !strings.Contains(err.Error(), "needs the claude command") {
 		t.Fatalf("missing CLI = %v", err)
 	}
 	cfg := map[string]any{"mcp": map[string]any{"servers": map[string]any{"a": map[string]any{"type": "remote", "url": "https://a.test"}}}}
-	if _, err := PrepareNativeProfile(t.TempDir(), configProfile(cfg), "claude", "", nil); err == nil || !strings.Contains(err.Error(), "claude command") {
+	if _, err := PrepareNative(t.TempDir(), configSetup(cfg), "claude", "", nil); err == nil || !strings.Contains(err.Error(), "claude command") {
 		t.Fatalf("render without CLI = %v", err)
 	}
 }
@@ -179,21 +179,21 @@ func TestClaudeMCPServerTranslation(t *testing.T) {
 	}
 }
 
-func configProfile(cfg map[string]any) config.Profile { return config.Profile{Config: cfg} }
+func configSetup(cfg map[string]any) config.Setup { return config.Setup{Config: cfg} }
 
 func TestClaudeMCPMissingOrEditedOwnedServers(t *testing.T) {
 	withFakeClaude(t)
 	p := nativeTestPaths(t)
 	a := map[string]any{"type": "http", "url": "https://a.test"}
 	b := map[string]any{"type": "http", "url": "https://b.test"}
-	applyNative(t, p, "claude", NativeProfile{MCP: map[string]any{"a": a, "b": b}})
+	applyNative(t, p, "claude", NativeSetup{MCP: map[string]any{"a": a, "b": b}})
 	// The user removes a, and edits b.
 	nativeTestWrite(t, claudeJSONPath(p), []byte(`{"mcpServers":{"b":{"type":"http","url":"https://edited.test"}}}`))
 	// Still wanted: a is reinstalled, but the edited b blocks an update.
-	if _, err := PlanNativeInstall(p, "claude", "default", NativeProfile{MCP: map[string]any{"a": a, "b": b}}); err == nil || !strings.Contains(err.Error(), "changed outside OCP") {
+	if _, err := PlanNativeInstall(p, "claude", NativeSetup{MCP: map[string]any{"a": a, "b": b}}); err == nil || !strings.Contains(err.Error(), "changed outside OCP") {
 		t.Fatalf("edited wanted server = %v", err)
 	}
-	applyNative(t, p, "claude", NativeProfile{MCP: map[string]any{"a": a}})
+	applyNative(t, p, "claude", NativeSetup{MCP: map[string]any{"a": a}})
 	if got := claudeServers(t, p); !nativeEqual(got, map[string]any{"a": a, "b": map[string]any{"type": "http", "url": "https://edited.test"}}) {
 		t.Fatalf("after apply = %v", got)
 	}
@@ -242,14 +242,14 @@ func TestNativeAdoptsIdenticalHandCopiedSkillFiles(t *testing.T) {
 	p := nativeTestPaths(t)
 	skill := nativeTestPath(t, p, "claude", "files/skills/hand/SKILL.md")
 	nativeTestWrite(t, skill, []byte("same"))
-	applyNative(t, p, "claude", NativeProfile{Files: map[string][]byte{"skills/hand/SKILL.md": []byte("same")}})
-	applyNative(t, p, "claude", NativeProfile{Files: map[string][]byte{"skills/hand/SKILL.md": []byte("same")}})
+	applyNative(t, p, "claude", NativeSetup{Files: map[string][]byte{"skills/hand/SKILL.md": []byte("same")}})
+	applyNative(t, p, "claude", NativeSetup{Files: map[string][]byte{"skills/hand/SKILL.md": []byte("same")}})
 	nativeTestReset(t, p, "claude")
 	if got := string(nativeTestRead(t, skill)); got != "same" {
 		t.Fatalf("adopted file = %q after reset", got)
 	}
 	nativeTestWrite(t, skill, []byte("different"))
-	if _, err := PlanNativeInstall(p, "claude", "default", NativeProfile{Files: map[string][]byte{"skills/hand/SKILL.md": []byte("same")}}); err == nil || !strings.Contains(err.Error(), "skills/hand already exists") {
+	if _, err := PlanNativeInstall(p, "claude", NativeSetup{Files: map[string][]byte{"skills/hand/SKILL.md": []byte("same")}}); err == nil || !strings.Contains(err.Error(), "skills/hand already exists") {
 		t.Fatalf("different file = %v", err)
 	}
 }
