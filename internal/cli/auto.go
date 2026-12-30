@@ -460,6 +460,9 @@ func (r *Runner) record(p ocp.Paths, source string, err error, applied bool) {
 		a.Failures = 0
 		if applied {
 			a.Applied, a.AppliedAt, a.Version = repository.Head(source), a.Time, r.Version
+			if r.warnings != nil {
+				a.Warnings = r.warnings
+			}
 		}
 	}
 	if saveErr := ocp.SaveActivity(p, a); saveErr != nil {

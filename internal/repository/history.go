@@ -274,3 +274,22 @@ func gitInput(dir string, input []byte, args ...string) (string, error) {
 	}
 	return strings.TrimSpace(string(out)), nil
 }
+
+// CommitFile commits one file and nothing else, so unrelated edits in progress
+// are not swept along. It does nothing when the file did not change.
+func CommitFile(source, name, message string) error {
+	if _, err := git(source, "add", "--", name); err != nil {
+		return err
+	}
+	if _, err := git(source, "diff", "--cached", "--quiet", "--", name); err == nil {
+		return nil
+	}
+	_, err := git(source, "commit", "-m", message, "--", name)
+	return err
+}
+
+// IsGit reports whether the source is kept in Git.
+func IsGit(source string) bool {
+	_, err := worktreeRoot(source)
+	return err == nil
+}

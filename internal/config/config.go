@@ -110,22 +110,28 @@ func Load(path string) (*Document, error) {
 	if err != nil {
 		return nil, err
 	}
-	var node yaml.Node
-	if err := yaml.Unmarshal(data, &node); err != nil {
-		return nil, fmt.Errorf("parse %s: %w", path, err)
+	doc, err := ParseText(data)
+	if err != nil {
+		return nil, err
 	}
-	if len(node.Content) != 1 || node.Content[0].Kind != yaml.MappingNode {
-		return nil, fmt.Errorf("OCP configuration must be a mapping")
+	if err := rejectProfileFiles(filepath.Join(filepath.Dir(path), "profiles")); err != nil {
+		return nil, err
 	}
-	doc, err := parseDocument(node.Content[0])
+	return doc, nil
+}
+
+// ParseText checks and reads a whole ocp.yaml text.
+func ParseText(data []byte) (*Document, error) {
+	node, err := documentRoot(data)
+	if err != nil {
+		return nil, err
+	}
+	doc, err := parseDocument(node)
 	if err != nil {
 		return nil, err
 	}
 	if doc.Version != 1 {
-		return nil, fmt.Errorf("version must equal 1")
-	}
-	if err := rejectProfileFiles(filepath.Join(filepath.Dir(path), "profiles")); err != nil {
-		return nil, err
+		return nil, errors.New("version must equal 1")
 	}
 	return doc, nil
 }

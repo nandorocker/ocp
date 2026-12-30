@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OCP</title>
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div>
+    <h1 id="headline">Loading the setup</h1>
+    <p id="summary" class="quiet"></p>
+  </div>
+  <button id="sync" class="primary" type="button">Sync now</button>
+</header>
+<p id="problem" class="problem" role="alert" hidden></p>
+<main>
+  <section class="bay" aria-labelledby="bay-title">
+    <h2 id="bay-title" class="hidden">What each harness gets</h2>
+    <div class="scroll"><table id="bay"></table></div>
+    <details id="notes" class="notes" hidden><summary id="notes-title"></summary><ul id="notes-list" class="plain"></ul></details>
+  </section>
+  <aside>
+    <section aria-labelledby="machines-title"><h2 id="machines-title">Machines</h2><ul id="machines" class="plain"></ul></section>
+    <section aria-labelledby="history-title"><h2 id="history-title">Changes</h2><ol id="history" class="plain"></ol></section>
+    <section aria-labelledby="files-title"><h2 id="files-title">Files</h2><ul id="files" class="plain"></ul></section>
+  </aside>
+</main>
+<div id="pending" class="pending" hidden>
+  <p id="pending-text"></p>
+  <button id="discard" type="button">Discard</button>
+  <button id="apply" class="primary" type="button">Apply changes</button>
+</div>
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+<dialog id="editor" aria-labelledby="editor-name">
+  <form method="dialog">
+    <h2 id="editor-name"></h2>
+    <textarea id="editor-text" spellcheck="false" aria-labelledby="editor-name"></textarea>
+    <p id="editor-error" class="problem" role="alert" hidden></p>
+    <div class="actions"><button id="editor-close" type="button">Close</button><button id="editor-save" class="primary" type="button">Save and apply</button></div>
+  </form>
+</dialog>
+<dialog id="ask" class="ask" aria-labelledby="ask-title">
+  <h2 id="ask-title"></h2>
+  <p id="ask-text"></p>
+  <div class="actions"><button id="ask-no" type="button">Cancel</button><button id="ask-yes" class="primary" type="button"></button></div>
+</dialog>
+<script src="app.js"></script>
+</body>
+</html>

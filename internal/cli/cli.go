@@ -71,6 +71,9 @@ type Runner struct {
 	Command func(stdin, name string, args ...string) error
 	OS      string
 	c       *color.Writer
+	// warnings are those of the last install in this invocation; nil means
+	// nothing was installed.
+	warnings []string
 }
 
 func (r *Runner) defaults() {
@@ -169,6 +172,8 @@ func (r *Runner) Run(args []string) error {
 		return r.history(p, args[1:])
 	case "undo":
 		return r.undo(p, args[1:])
+	case "panel":
+		return r.panel(p, args[1:])
 	case "auto":
 		return r.auto(p, args[1:])
 	case "reset":

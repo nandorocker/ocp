@@ -1,0 +1,140 @@
+:root {
+  color-scheme: light dark;
+  --enamel: #d5dee2;
+  --plate: #edf2f3;
+  --ink: #15303a;
+  --quiet: #4c646e;
+  --seam: #b4c3c9;
+  --hole: #9fb1b8;
+  --alarm: #a3261b;
+  --fine: #1c7a5a;
+  --opencode: #2f55c8;
+  --claude: #bb4f22;
+  --codex: #0f7a5c;
+  --grok: #7a3fae;
+  --antigravity: #9a6a00;
+  --port: 1.25rem;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --enamel: #1b2b33;
+    --plate: #243841;
+    --ink: #e4edf0;
+    --quiet: #a3b7bf;
+    --seam: #3d545f;
+    --hole: #55707c;
+    --alarm: #ff9d8f;
+    --fine: #6fd0ab;
+    --opencode: #8fa9ff;
+    --claude: #f29a6e;
+    --codex: #5fcaa4;
+    --grok: #c79bf0;
+    --antigravity: #e2b445;
+  }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  margin: 0; padding: 2rem clamp(1rem, 4vw, 3.5rem) 7rem;
+  background: var(--enamel); color: var(--ink);
+  font: 1rem/1.45 "Avenir Next", Avenir, "Segoe UI Variable Text", "Segoe UI", "Noto Sans", sans-serif;
+}
+h1, h2, p, ul, ol { margin: 0; }
+h1 { font-size: clamp(1.6rem, 3.4vw, 2.5rem); font-weight: 600; line-height: 1.12; letter-spacing: -.02em; max-width: 24ch; text-wrap: balance; }
+h2 { font-size: 1.125rem; font-weight: 600; }
+.quiet { color: var(--quiet); }
+.hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.plain { list-style: none; padding: 0; }
+button, select, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; border: 1px solid var(--hole); background: transparent; border-radius: .5rem; padding: .45rem .9rem; }
+button:hover { border-color: var(--ink); }
+button.primary { background: var(--ink); border-color: var(--ink); color: var(--plate); font-weight: 600; white-space: nowrap; }
+button.link { border: 0; padding: .3rem 0; text-align: left; text-decoration: underline; text-decoration-color: var(--hole); text-underline-offset: .2em; overflow-wrap: anywhere; }
+button.link:hover { text-decoration-color: currentColor; }
+button:disabled { opacity: .5; cursor: default; }
+:focus-visible { outline: 3px solid var(--opencode); outline-offset: 2px; }
+
+.top { display: flex; justify-content: space-between; align-items: flex-start; gap: 1.5rem; margin-bottom: 2rem; }
+.top .quiet { margin-top: .5rem; }
+.problem { color: var(--alarm); white-space: pre-wrap; overflow-wrap: anywhere; }
+body > .problem { margin: -.75rem 0 2rem; max-width: 80ch; }
+
+main { display: grid; grid-template-columns: minmax(0, 1fr) 19rem; gap: 3rem; align-items: start; }
+aside { display: grid; gap: 2.25rem; }
+aside h2 { margin-bottom: .6rem; }
+
+/* The patch bay: rows are cables, columns are harnesses. */
+.bay { background: var(--plate); border-radius: .9rem; }
+.scroll { position: relative; overflow-x: auto; padding: 0 1.5rem 1.25rem; }
+table { border-collapse: collapse; width: 100%; }
+thead th { padding: 1.25rem .25rem .6rem; font-size: .9rem; font-weight: 600; color: var(--c); width: 6.2rem; text-align: center; vertical-align: bottom; }
+thead th small { display: block; font-weight: 400; color: var(--quiet); font-size: .8rem; }
+thead th:first-child { width: auto; }
+tbody th { text-align: left; font-weight: 400; }
+.group th { padding: 1.4rem 0 .35rem; font-weight: 600; font-size: 1.125rem; }
+.row th { padding: .4rem .75rem .4rem 0; min-width: 12rem; overflow-wrap: anywhere; }
+.row th small { display: block; color: var(--quiet); font-size: .85rem; }
+.row td { padding: 0; text-align: center; position: relative; height: 2.9rem; }
+.row + .row > * { border-top: 1px solid color-mix(in srgb, var(--seam) 55%, transparent); }
+.row td.jack::before { content: ""; position: absolute; left: 0; right: 0; top: 50%; height: 3px; margin-top: -1.5px; background: var(--seam); }
+.row td.jack.end::before { right: 50%; }
+.row td.jack.past::before { display: none; }
+.port { position: relative; width: 2.75rem; height: 2.75rem; padding: 0; border: 0; border-radius: 50%; vertical-align: middle; }
+.port::after {
+  content: ""; position: absolute; inset: 0; margin: auto; width: var(--port); height: var(--port); border-radius: 50%;
+  background: var(--plate); border: 3px solid var(--hole); transition: transform .12s ease-out;
+}
+.port[aria-pressed="true"]::after { background: var(--c); border-color: var(--c); box-shadow: inset 0 0 0 .22rem var(--c), inset 0 0 0 1rem var(--plate); }
+.port.refused::after { background: linear-gradient(45deg, transparent 43%, var(--alarm) 43% 57%, transparent 57%), var(--plate); border-color: var(--alarm); box-shadow: none; }
+.port:hover::after { transform: scale(1.18); }
+.port.changed::before { content: ""; position: absolute; inset: 0; margin: auto; width: 2.1rem; height: 2.1rem; border-radius: 50%; border: 2px dashed var(--ink); }
+.where { width: 9.5rem; text-align: right !important; white-space: nowrap; }
+.where select { max-width: 8.5rem; border: 0; background: transparent; padding: .3rem 0; color: var(--quiet); text-align: right; cursor: pointer; border-radius: .3rem; }
+.where select option { color: CanvasText; background: Canvas; }
+.where select.changed { color: var(--ink); outline: 2px dashed var(--ink); outline-offset: 2px; }
+.where .quiet { padding-right: .25rem; }
+.remove { border: 0; padding: .3rem .1rem; color: var(--quiet); font-size: .9rem; text-decoration: underline; text-decoration-color: var(--hole); text-underline-offset: .2em; }
+.remove:hover { color: var(--alarm); }
+.drop { width: 5rem; text-align: right !important; }
+
+.notes { padding: 0 1.5rem 1.25rem; }
+.notes summary { cursor: pointer; padding: .3rem 0; }
+.notes li { padding: .25rem 0; color: var(--quiet); overflow-wrap: anywhere; }
+
+#machines li { padding: .5rem 0; }
+#machines strong { font-weight: 600; }
+.state-current { color: var(--fine); }
+.state-problem { color: var(--alarm); }
+.plugs { display: inline-flex; gap: .3rem; margin-left: .5rem; vertical-align: middle; }
+.plugs i { width: .65rem; height: .65rem; border-radius: 50%; background: var(--c); }
+#history li { display: grid; grid-template-columns: 1fr auto; gap: 0 .75rem; padding: .5rem 0; }
+#history li + li, #machines li + li { border-top: 1px solid var(--seam); }
+#history p { grid-column: 1; overflow-wrap: anywhere; }
+#history .quiet { font-size: .875rem; }
+#history .undone p:first-child { text-decoration: line-through; color: var(--quiet); }
+#history button { padding: .15rem .6rem; align-self: center; grid-row: span 2; grid-column: 2; grid-row-start: 1; font-size: .9rem; }
+#more { margin-top: .5rem; }
+
+.pending { z-index: 5; position: fixed; inset: auto 0 0; display: flex; align-items: center; justify-content: flex-end; gap: .75rem; padding: .9rem clamp(1rem, 4vw, 3.5rem); background: var(--ink); color: var(--plate); animation: rise .16s ease-out; }
+.pending p { margin-right: auto; }
+.pending button { border-color: var(--hole); }
+.pending .primary { background: var(--plate); color: var(--ink); }
+@keyframes rise { from { transform: translateY(100%); } }
+.toast { z-index: 6; position: fixed; left: 50%; bottom: 5.5rem; transform: translateX(-50%); max-width: min(44rem, 92vw); padding: .7rem 1.1rem; border-radius: .5rem; background: var(--ink); color: var(--plate); white-space: pre-wrap; overflow-wrap: anywhere; }
+
+dialog { border: 0; border-radius: .9rem; background: var(--plate); color: var(--ink); padding: 1.5rem; width: min(60rem, 94vw); max-height: 92vh; }
+dialog::backdrop { background: rgb(10 25 32 / .55); }
+dialog.ask { width: min(30rem, 94vw); }
+dialog h2 { margin-bottom: .75rem; overflow-wrap: anywhere; }
+textarea { width: 100%; height: min(60vh, 40rem); resize: vertical; padding: .9rem; border: 1px solid var(--hole); border-radius: .5rem; background: var(--enamel); font: .9rem/1.55 ui-monospace, "SF Mono", Menlo, Consolas, monospace; tab-size: 2; }
+.actions { display: flex; justify-content: flex-end; gap: .75rem; margin-top: 1rem; }
+
+@media (max-width: 68rem) { main { grid-template-columns: minmax(0, 1fr); } aside { grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr)); } }
+@media (max-width: 40rem) {
+  body { padding-top: 1.25rem; }
+  .scroll { padding: 0 1rem 1rem; }
+  thead th { width: 3.6rem; font-size: .8rem; padding-inline: .1rem; }
+  thead th small { font-size: .75rem; }
+  .row th { min-width: 8.5rem; position: sticky; left: 0; background: var(--plate); z-index: 1; }
+}
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }

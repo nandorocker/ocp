@@ -219,6 +219,16 @@ ocp auto off
 - **Conflicts:** when two machines changed the same lines, the merge is taken back and reported. Run `ocp sync` to resolve it by hand.
 - **Other machines:** `ocp status` shows whether each one is up to date, and when it was last seen. Each machine publishes that under `refs/ocp/machines/` in the source's own repository, so it adds no commits.
 
+### Control panel
+
+```bash
+ocp panel            # http://127.0.0.1:7420/
+```
+
+A web page that shows every instruction, skill, MCP server and agent as a row and every harness as a column. Plug an entry into a harness or out of it, limit it to a machine, remove it, edit the setup's files, and undo changes. It also shows how each machine is doing and what a harness could not take. Applying commits the change to your source and sends it to the other machines; `ocp.yaml` keeps its comments and layout.
+
+The panel listens on this machine only and has no login. To reach it from your other devices, put it behind a private network such as Tailscale Serve. Whoever can open it can change what your agents run, so do not publish it.
+
 ### Take a change back
 
 ```bash
