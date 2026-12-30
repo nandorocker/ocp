@@ -268,6 +268,7 @@ func codexMCPServer(s mcpServer, source string) (map[string]any, string, error) 
 	out["url"] = s.URL
 	static := map[string]any{}
 	fromEnv := map[string]any{}
+	secret := map[string]string{}
 	for _, h := range sortedKeys(s.Headers) {
 		v := s.Headers[h]
 		if !hasSubstitution(v) {
@@ -284,7 +285,14 @@ func codexMCPServer(s mcpServer, source string) (map[string]any, string, error) 
 				continue
 			}
 		}
-		return nil, fmt.Sprintf("MCP server %q skipped: Codex cannot read header %s from a file; put the value in an environment variable and use {env:NAME}", s.Name, h), nil
+		secret[h] = absoluteFiles(v, source)
+	}
+	if len(secret) > 0 {
+		helper, warning, err := secretHeaders(s.Name, secret)
+		if helper == "" {
+			return nil, warning, err
+		}
+		out["http_headers_helper"] = helper
 	}
 	if len(static) > 0 {
 		out["http_headers"] = static
@@ -320,8 +328,11 @@ var ocpExecutable = func() (string, error) {
 // mergeHarnessBlock adds the setup's claude: or codex: block to the
 // rendered settings. A key OCP already derived from config: is a collision.
 func mergeHarnessBlock(settings map[string]any, harness string, p config.Setup) error {
-	block := p.Claude
-	if harness == "codex" {
+	var block map[string]any
+	switch harness {
+	case "claude":
+		block = p.Claude
+	case "codex":
 		block = p.Codex
 	}
 	for _, key := range sortedKeys(block) {
@@ -431,15 +442,108 @@ func claudeMCPServer(s mcpServer, source string) (map[string]any, string, error)
 		out["headers"] = headers
 	}
 	if len(secret) > 0 {
+		helper, warning, err := secretHeaders(s.Name, secret)
+		if helper == "" {
+			return nil, warning, err
+		}
+		out["headersHelper"] = helper
+	}
+	return out, "", nil
+}
+
+// secretHeaders is the shell command that prints headers holding secrets when a
+// harness connects. It returns a warning instead when ocp cannot be called back.
+func secretHeaders(server string, headers map[string]string) (command, warning string, err error) {
+	for _, h := range sortedKeys(headers) {
+		if strings.ContainsAny(headers[h], "\n\x00") {
+			return "", "", fmt.Errorf("mcp server %q header %s: a template read at run time must not contain newlines", server, h)
+		}
+	}
+	helper, err := ocpExecutable()
+	if err != nil {
+		return "", fmt.Sprintf("MCP server %q skipped: %v", server, err), nil
+	}
+	words := []string{shellQuote(helper), "secret", "headers"}
+	for _, pair := range secretArgs(headers) {
+		words = append(words, shellQuote(pair))
+	}
+	return strings.Join(words, " "), "", nil
+}
+
+// grokMCPServer renders one server for Grok, which expands ${NAME} and runs a
+// header command exactly as Claude Code does.
+func grokMCPServer(s mcpServer, source string) (map[string]any, string, error) {
+	if !grokServerName.MatchString(s.Name) || strings.Contains(s.Name, "__") || strings.HasSuffix(s.Name, "_") {
+		return nil, fmt.Sprintf("MCP server %q skipped: Grok server names start with a letter or _, use letters, digits, - and single _, and do not end with _", s.Name), nil
+	}
+	out, warning, err := claudeMCPServer(s, source)
+	if out == nil {
+		return nil, warning, err
+	}
+	delete(out, "type")
+	if helper, ok := out["headersHelper"]; ok {
+		delete(out, "headersHelper")
+		out["headers_helper"] = helper
+	}
+	return out, "", nil
+}
+
+var grokServerName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*$`)
+
+// antigravityMCPServer renders one server for Antigravity. It neither expands
+// variables nor runs a header command as far as its documentation says, so a
+// local server reads its secrets through `ocp secret exec`, and a remote server
+// that needs one is left out rather than writing the secret down.
+func antigravityMCPServer(s mcpServer, source string) (map[string]any, string, error) {
+	if !s.Local {
+		if hasSubstitution(s.URL) {
+			return nil, fmt.Sprintf("MCP server %q skipped: Antigravity cannot read a secret in its url when it connects", s.Name), nil
+		}
+		headers := map[string]any{}
+		for _, h := range sortedKeys(s.Headers) {
+			if hasSubstitution(s.Headers[h]) {
+				return nil, fmt.Sprintf("MCP server %q skipped: Antigravity cannot read header %s from a file or variable when it connects, and OCP does not write secrets down", s.Name, h), nil
+			}
+			headers[h] = s.Headers[h]
+		}
+		out := map[string]any{"serverUrl": s.URL}
+		if len(headers) > 0 {
+			out["headers"] = headers
+		}
+		return out, "", nil
+	}
+	for _, word := range s.Command {
+		if hasSubstitution(word) {
+			return nil, fmt.Sprintf("MCP server %q skipped: {env:} and {file:} in its command are not supported", s.Name), nil
+		}
+	}
+	env, secret := map[string]any{}, map[string]string{}
+	for _, k := range sortedKeys(s.Env) {
+		v := s.Env[k]
+		if !hasSubstitution(v) {
+			env[k] = v
+			continue
+		}
+		if strings.ContainsAny(v, "\n\x00") {
+			return nil, "", fmt.Errorf("mcp server %q environment %s: a template read at run time must not contain newlines", s.Name, k)
+		}
+		secret[k] = absoluteFiles(v, source)
+	}
+	command := s.Command
+	if len(secret) > 0 {
 		helper, err := ocpExecutable()
 		if err != nil {
 			return nil, fmt.Sprintf("MCP server %q skipped: %v", s.Name, err), nil
 		}
-		words := []string{shellQuote(helper), "secret", "headers"}
-		for _, pair := range secretArgs(secret) {
-			words = append(words, shellQuote(pair))
-		}
-		out["headersHelper"] = strings.Join(words, " ")
+		command = append(append([]string{helper, "secret", "exec"}, secretArgs(secret)...), append([]string{"--"}, s.Command...)...)
+	}
+	args := make([]any, 0, len(command))
+	for _, word := range command[1:] {
+		args = append(args, word)
+	}
+	out := map[string]any{"command": command[0], "args": args}
+	if len(env) > 0 {
+		out["env"] = env
 	}
 	return out, "", nil
 }

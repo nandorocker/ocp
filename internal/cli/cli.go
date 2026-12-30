@@ -766,7 +766,7 @@ func (r *Runner) reset(p ocp.Paths, args []string) error {
 	if e != nil {
 		return e
 	}
-	targets := []string{"claude", "codex"}
+	targets := ocp.NativeHarnesses()
 	if len(options.targets) > 0 {
 		targets = options.targets
 	}
@@ -787,7 +787,7 @@ func (r *Runner) reset(p ocp.Paths, args []string) error {
 	}
 	// Detaching OpenCode must not orphan remaining native ownership records.
 	keepState := false
-	for _, h := range []string{"claude", "codex"} {
+	for _, h := range ocp.NativeHarnesses() {
 		installed, e := ocp.NativeInstalled(p, h)
 		if e != nil {
 			return e

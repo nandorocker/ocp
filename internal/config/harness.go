@@ -18,7 +18,7 @@ func (d *Document) EnabledHarnesses() []string {
 }
 
 // Harnesses lists every harness OCP can manage.
-var Harnesses = []string{"opencode", "claude", "codex"}
+var Harnesses = []string{"opencode", "claude", "codex", "grok", "antigravity"}
 
 func knownHarness(name string) bool { return slices.Contains(Harnesses, name) }
 
@@ -136,37 +136,43 @@ func ResolveModel(value any, harness string) (string, error) {
 	if strings.ContainsAny(model, " \t\r\n#") {
 		return "", fmt.Errorf("model %q contains non-native syntax for %s; declare a native harness model", model, harness)
 	}
-	provider := "openai"
-	if harness == "claude" {
-		provider = "anthropic"
+	id := model
+	if prefix, rest, qualified := strings.Cut(model, "/"); qualified {
+		id = rest
+		if prefix != modelProvider[harness] || strings.TrimSpace(id) == "" || strings.Contains(id, "/") {
+			id = ""
+		}
+	} else if !explicit && !nativeModel(model, harness) {
+		id = ""
 	}
-	if prefix, id, qualified := strings.Cut(model, "/"); qualified {
-		if prefix == provider && strings.TrimSpace(id) != "" && !strings.Contains(id, "/") {
-			other := "claude"
-			if harness == "claude" {
-				other = "codex"
-			}
-			if !nativeModel(id, other) {
-				return id, nil
-			}
-		}
-	} else {
-		other := "claude"
-		if harness == "claude" {
-			other = "codex"
-		}
-		if !nativeModel(model, other) && (explicit || nativeModel(model, harness)) {
-			return model, nil
+	for _, other := range Harnesses {
+		if other != harness && nativeModel(id, other) {
+			id = ""
 		}
 	}
-	return "", fmt.Errorf("model %q is not compatible with %s; declare an explicit harness model", model, harness)
+	// Antigravity's agents choose between tiers, not model ids.
+	if id == "" || harness == "antigravity" && !nativeModel(id, harness) {
+		return "", fmt.Errorf("model %q is not compatible with %s; declare an explicit harness model", model, harness)
+	}
+	return id, nil
 }
 
+// modelProvider is the provider prefix each harness's own models carry.
+var modelProvider = map[string]string{"claude": "anthropic", "codex": "openai", "grok": "xai", "antigravity": "google"}
+
+// nativeModel reports whether a bare model name plainly belongs to a harness.
 func nativeModel(model, harness string) bool {
-	if harness == "codex" {
+	switch harness {
+	case "codex":
 		return strings.HasPrefix(model, "gpt-") || strings.HasPrefix(model, "o1") || strings.HasPrefix(model, "o3") || strings.HasPrefix(model, "o4")
+	case "claude":
+		return model == "opus" || model == "sonnet" || model == "haiku" || strings.HasPrefix(model, "claude-")
+	case "grok":
+		return strings.HasPrefix(model, "grok-")
+	case "antigravity":
+		return model == "inherit" || model == "flash" || model == "pro"
 	}
-	return model == "opus" || model == "sonnet" || model == "haiku" || strings.HasPrefix(model, "claude-")
+	return false
 }
 
 // Native settings blocks. `claude:` and `codex:` carry settings in each

@@ -138,6 +138,12 @@ func TestResolveModel(t *testing.T) {
 		{map[string]any{"claude": "openai/gpt-test"}, "claude", "", true},
 		{map[string]any{"codex": "gpt-test"}, "claude", "", true},
 		{map[string]any{"opencode": "vendor/x", "codex": 1}, "opencode", "", true},
+		{"xai/grok-test", "grok", "grok-test", false},
+		{"grok-test", "grok", "grok-test", false},
+		{"grok-test", "codex", "", true},
+		{"openai/gpt-test", "grok", "", true},
+		{"pro", "antigravity", "pro", false},
+		{map[string]any{"antigravity": "gemini-test"}, "antigravity", "", true},
 	} {
 		got, err := ResolveModel(tc.value, tc.harness)
 		if (err != nil) != tc.bad || got != tc.want {

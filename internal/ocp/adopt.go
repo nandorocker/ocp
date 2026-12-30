@@ -72,9 +72,9 @@ var ocpBlock = regexp.MustCompile(`(?s)\n?<!-- BEGIN OCP MANAGED -->.*?<!-- END 
 // already manages. It never writes.
 func Adopt(p Paths, source AdoptSource) (Adoption, error) {
 	var out Adoption
-	owned := map[string]map[string]bool{"claude": {}, "codex": {}}
-	ownedMCP := map[string]map[string]bool{"claude": {}, "codex": {}}
-	for _, h := range []string{"claude", "codex"} {
+	owned, ownedMCP := map[string]map[string]bool{}, map[string]map[string]bool{}
+	for _, h := range NativeHarnesses() {
+		owned[h], ownedMCP[h] = map[string]bool{}, map[string]bool{}
 		s, err := loadNativeState(p, h)
 		if err != nil {
 			return out, err
@@ -88,7 +88,7 @@ func Adopt(p Paths, source AdoptSource) (Adoption, error) {
 			ownedMCP[h][name] = true
 		}
 		for _, k := range s.Keys {
-			if len(k.Path) == 2 && k.Path[0] == "mcp_servers" {
+			if len(k.Path) == 2 && (k.Path[0] == "mcp_servers" || k.Path[0] == "mcpServers") {
 				ownedMCP[h][k.Path[1]] = true
 			}
 		}
@@ -96,9 +96,9 @@ func Adopt(p Paths, source AdoptSource) (Adoption, error) {
 	openCodeManaged := managedTarget(p, p.OpenCode) != ""
 
 	// Instructions.
-	files := []struct{ harness, path string }{
-		{"claude", filepath.Join(p.Home, ".claude", "CLAUDE.md")},
-		{"codex", filepath.Join(p.Home, ".codex", "AGENTS.md")},
+	var files []struct{ harness, path string }
+	for _, h := range NativeHarnesses() {
+		files = append(files, struct{ harness, path string }{h, homePath(p, nativeHarnesses[h].guide)})
 	}
 	if !openCodeManaged {
 		files = append(files, struct{ harness, path string }{"opencode", filepath.Join(p.OpenCode, "AGENTS.md")})
@@ -165,8 +165,9 @@ func Adopt(p Paths, source AdoptSource) (Adoption, error) {
 			skillDirs[e.Name()][harness] = dir
 		}
 	}
-	add("claude", filepath.Join(p.Home, ".claude", "skills"), owned["claude"])
-	add("codex", filepath.Join(p.Home, ".agents", "skills"), owned["codex"])
+	for _, h := range NativeHarnesses() {
+		add(h, filepath.Join(homePath(p, nativeHarnesses[h].skillsRoot()), "skills"), owned[h])
+	}
 	if !openCodeManaged {
 		add("opencode", filepath.Join(p.OpenCode, "skills"), nil)
 	}
@@ -197,15 +198,25 @@ func Adopt(p Paths, source AdoptSource) (Adoption, error) {
 			}
 		}
 	}
-	if b, err := os.ReadFile(filepath.Join(p.Home, ".codex", "config.toml")); err == nil {
-		if settings, err := nativeSettings(b, "codex"); err == nil {
-			table, _ := settings["mcp_servers"].(map[string]any)
-			for name, v := range table {
-				if !ownedMCP["codex"][name] {
-					if s, ok := fromCodexMCP(v); ok {
-						put(servers, name, "codex", s)
-					}
-				}
+	for _, from := range []struct {
+		harness, table string
+		convert        func(any) (map[string]any, bool)
+	}{{"codex", "mcp_servers", fromCodexMCP}, {"grok", "mcp_servers", fromGrokMCP}, {"antigravity", "mcpServers", fromAntigravityMCP}} {
+		b, err := os.ReadFile(homePath(p, nativeHarnesses[from.harness].config))
+		if err != nil {
+			continue
+		}
+		settings, err := nativeSettings(b, from.harness)
+		if err != nil {
+			continue
+		}
+		table, _ := settings[from.table].(map[string]any)
+		for name, v := range table {
+			if m, _ := v.(map[string]any); ownedMCP[from.harness][name] || m["enabled"] == false || m["disabled"] == true {
+				continue
+			}
+			if s, ok := from.convert(v); ok {
+				put(servers, name, from.harness, s)
 			}
 		}
 	}
@@ -387,6 +398,37 @@ func fromClaudeMCP(v any) (map[string]any, bool) {
 		}
 	}
 	return openCodeForm(s), true
+}
+
+// fromGrokMCP converts a Grok [mcp_servers.<name>] table, which is Claude's
+// form without a type and with a named bearer token variable.
+func fromGrokMCP(v any) (map[string]any, bool) {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return nil, false
+	}
+	m = cloneMap(m)
+	if _, remote := m["url"]; remote {
+		m["type"] = "http"
+	}
+	if name, ok := m["bearer_token_env_var"].(string); ok && name != "" {
+		headers, _ := m["headers"].(map[string]any)
+		m["headers"] = mergeMap(headers, map[string]any{"Authorization": "Bearer ${" + name + "}"})
+	}
+	return fromClaudeMCP(m)
+}
+
+// fromAntigravityMCP converts an entry of Antigravity's mcp_config.json.
+func fromAntigravityMCP(v any) (map[string]any, bool) {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return nil, false
+	}
+	m = cloneMap(m)
+	if url, remote := m["serverUrl"]; remote {
+		m["type"], m["url"] = "http", url
+	}
+	return fromClaudeMCP(m)
 }
 
 // fromCodexMCP converts a Codex [mcp_servers.<name>] table.

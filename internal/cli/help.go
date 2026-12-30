@@ -58,7 +58,7 @@ func commands() []command {
 		}},
 		{"show", "show [options]", "Show what the setup carries.", "Show the whole configuration: what every machine shares and what each machine adds or replaces.", []string{"ocp show", "ocp show --all", "ocp show --json"}, func(f *flag.FlagSet) { configureShow(f, &showOptions{}) }},
 		{"version", "version", "Show the OCP version.", "Print the version embedded when OCP was built.", []string{"ocp version", "ocp --version"}, nil},
-		{"adopt", "adopt [--json] [--write <dir>]", "Find setup outside OCP.", "List the instructions, skills and MCP servers Claude Code, Codex and OpenCode hold outside OCP, compared with each other and with the source. --write creates a new source from them.", []string{"ocp adopt", "ocp adopt --json", "ocp adopt --write ~/.config/ocp"}, func(f *flag.FlagSet) { configureAdopt(f, &adoptOptions{}) }},
+		{"adopt", "adopt [--json] [--write <dir>]", "Find setup outside OCP.", "List the instructions, skills and MCP servers your harnesses hold outside OCP, compared with each other and with the source. --write creates a new source from them.", []string{"ocp adopt", "ocp adopt --json", "ocp adopt --write ~/.config/ocp"}, func(f *flag.FlagSet) { configureAdopt(f, &adoptOptions{}) }},
 		{"import", "import [options] [path]", "Import an OpenCode configuration.", "Import an OpenCode configuration into an OCP source.", []string{"ocp import ~/.config/opencode", "ocp import --source ./ocp-config"}, func(f *flag.FlagSet) { configureImport(f, &importOptions{}, "") }},
 		{"upgrade", "upgrade [options] [skill <name>]", "Advance Git skills that follow a branch.", "Move Git skills that follow a branch to its latest commit, update ocp.lock and apply the setup. Skills pinned to a tag or commit are never advanced.", []string{"ocp upgrade", "ocp upgrade --preview", "ocp upgrade skill frontend-design"}, func(f *flag.FlagSet) { configureUpgrade(f, &upgradeOptions{}) }},
 		{"reset", "reset [options]", "Detach OCP and restore owned configuration.", "Restore OCP-owned files and settings. Native ownership conflicts are never forced.", []string{"ocp reset", "ocp reset --harness claude"}, func(f *flag.FlagSet) {
@@ -78,7 +78,7 @@ func commandByName(name string) *command {
 }
 
 func (r *Runner) help() {
-	fmt.Fprint(r.Out, `OCP manages one setup for OpenCode, Claude Code, and Codex.
+	fmt.Fprint(r.Out, `OCP manages one setup for OpenCode, Claude Code, Codex, Grok, and Antigravity.
 
 Usage: ocp [global options] <command> [arguments]
 

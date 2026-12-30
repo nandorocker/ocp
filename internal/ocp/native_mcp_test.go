@@ -70,7 +70,8 @@ func TestCodexMCPServerTranslation(t *testing.T) {
 			map[string]any{"command": "/usr/local/bin/ocp", "args": []any{"secret", "exec", "KEY={file:~/k}", "--", "srv"}}, ""},
 		{"remote headers", mcpServer{Name: "r", URL: "https://x.test", Headers: map[string]string{"X-Static": "s", "X-Key": "{env:XK}", "Authorization": "Bearer {env:TOK}"}},
 			map[string]any{"url": "https://x.test", "http_headers": map[string]any{"X-Static": "s"}, "env_http_headers": map[string]any{"X-Key": "XK"}, "bearer_token_env_var": "TOK"}, ""},
-		{"file header skipped", mcpServer{Name: "r", URL: "https://x.test", Headers: map[string]string{"Authorization": "Bearer {file:/t}"}}, nil, "cannot read header"},
+		{"file header read when connecting", mcpServer{Name: "r", URL: "https://x.test", Headers: map[string]string{"Authorization": "Bearer {file:t}", "X": "s"}},
+			map[string]any{"url": "https://x.test", "http_headers": map[string]any{"X": "s"}, "http_headers_helper": "'/usr/local/bin/ocp' secret headers 'Authorization=Bearer {file:/src/t}'"}, ""},
 		{"substituted command skipped", mcpServer{Name: "a", Local: true, Command: []string{"{env:BIN}"}}, nil, "in its command"},
 	}
 	for _, tc := range cases {

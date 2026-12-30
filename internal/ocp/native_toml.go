@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -14,17 +15,34 @@ import (
 	"github.com/pelletier/go-toml/v2/unstable"
 )
 
-// nativeCollections are settings whose entries OCP owns one at a time, so
-// entries the user added by hand survive. Everything else is owned whole.
-var nativeCollections = map[string]map[string]bool{
-	"claude": {"agents": true, "env": true},
-	"codex":  {"agents": true, "mcp_servers": true, "model_providers": true},
-}
-
 // changedPaths lists the owned paths whose value differs between before and
-// after: one path per collection entry, otherwise one per top-level key.
+// after, as deep as the harness's settings are owned. A table that is gone from
+// after is listed itself instead of its entries.
 func changedPaths(harness string, before, after map[string]any) [][]string {
 	var paths [][]string
+	var walk func(path []string, b, a any, bok, aok bool, depth int)
+	walk = func(path []string, b, a any, bok, aok bool, depth int) {
+		bm, bIsMap := b.(map[string]any)
+		am, aIsMap := a.(map[string]any)
+		if len(path) < depth && (bIsMap || !bok) && (aIsMap || !aok) && (aok || namedSettings[path[0]]) {
+			entries := map[string]bool{}
+			for k := range bm {
+				entries[k] = true
+			}
+			for k := range am {
+				entries[k] = true
+			}
+			for _, k := range sortedKeys(entries) {
+				bv, bin := bm[k]
+				av, ain := am[k]
+				walk(append(path[:len(path):len(path)], k), bv, av, bin, ain, depth)
+			}
+			return
+		}
+		if bok != aok || !nativeEqual(b, a) {
+			paths = append(paths, path)
+		}
+	}
 	keys := map[string]bool{}
 	for k := range before {
 		keys[k] = true
@@ -35,30 +53,7 @@ func changedPaths(harness string, before, after map[string]any) [][]string {
 	for _, k := range sortedKeys(keys) {
 		b, bok := before[k]
 		a, aok := after[k]
-		if nativeCollections[harness][k] {
-			bm, bIsMap := b.(map[string]any)
-			am, aIsMap := a.(map[string]any)
-			if (bIsMap || !bok) && (aIsMap || !aok) {
-				entries := map[string]bool{}
-				for e := range bm {
-					entries[e] = true
-				}
-				for e := range am {
-					entries[e] = true
-				}
-				for _, e := range sortedKeys(entries) {
-					bv, bin := bm[e]
-					av, ain := am[e]
-					if bin != ain || !nativeEqual(bv, av) {
-						paths = append(paths, []string{k, e})
-					}
-				}
-				continue
-			}
-		}
-		if bok != aok || !nativeEqual(b, a) {
-			paths = append(paths, []string{k})
-		}
+		walk([]string{k}, b, a, bok, aok, nativeHarnesses[harness].depth[k])
 	}
 	return paths
 }
@@ -67,7 +62,7 @@ type tomlItem struct {
 	path  []string
 	kind  unstable.Kind
 	start int // offset of the line the item starts on
-	// For a root key/value with a single (non-dotted) key and a scalar
+	// For a key/value with a single (non-dotted) key and a scalar
 	// value, the value's byte range, so the value can change in place.
 	valueStart, valueEnd int
 }
@@ -131,7 +126,7 @@ func tomlItems(data []byte) ([]tomlItem, error) {
 		item := tomlItem{kind: node.Kind, start: lineStart(data, first)}
 		if node.Kind == unstable.KeyValue {
 			item.path = append(append([]string(nil), current...), keys...)
-			if v := node.Value(); len(current) == 0 && len(keys) == 1 && v.Raw.Length > 0 {
+			if v := node.Value(); len(keys) == 1 && v.Raw.Length > 0 {
 				switch v.Kind {
 				case unstable.String, unstable.Integer, unstable.Float, unstable.Bool:
 					item.valueStart, item.valueEnd = int(v.Raw.Offset), int(v.Raw.Offset+v.Raw.Length)
@@ -274,8 +269,8 @@ func withoutEmptyMaps(v any) any {
 // patchNativeTOML rewrites only the owned paths that changed between before
 // and after. Comments, ordering and every other table stay byte for byte.
 // The result is re-parsed and must equal after exactly.
-func patchNativeTOML(data []byte, before, after map[string]any) ([]byte, error) {
-	paths := changedPaths("codex", before, after)
+func patchNativeTOML(harness string, data []byte, before, after map[string]any) ([]byte, error) {
+	paths := changedPaths(harness, before, after)
 	items, err := tomlItems(data)
 	if err != nil {
 		return nil, err
@@ -285,28 +280,25 @@ func patchNativeTOML(data []byte, before, after map[string]any) ([]byte, error) 
 		text       string
 	}
 	var cuts []edit
-	// A root scalar that stays a scalar changes in place, keeping its
+	// A scalar that stays a scalar changes in place, keeping its
 	// position and trailing comment, so reset restores the bytes exactly.
 	inPlace := map[string]bool{}
 	for _, path := range paths {
-		if len(path) != 1 {
-			continue
-		}
-		b, bok := before[path[0]]
-		a, aok := after[path[0]]
+		b, bok := keyValue(before, path)
+		a, aok := keyValue(after, path)
 		_, bTable := b.(map[string]any)
 		_, aTable := a.(map[string]any)
 		if !bok || !aok || bTable || aTable {
 			continue
 		}
 		for _, it := range items {
-			if it.kind == unstable.KeyValue && it.valueEnd > 0 && len(it.path) == 1 && it.path[0] == path[0] {
+			if it.kind == unstable.KeyValue && it.valueEnd > 0 && slices.Equal(it.path, path) {
 				text, err := tomlInline(a)
 				if err != nil {
-					return nil, fmt.Errorf("%s: %w", path[0], err)
+					return nil, fmt.Errorf("%s: %w", strings.Join(path, "."), err)
 				}
 				cuts = append(cuts, edit{start: it.valueStart, end: it.valueEnd, text: text})
-				inPlace[path[0]] = true
+				inPlace[strings.Join(path, "\x00")] = true
 				break
 			}
 		}
@@ -319,7 +311,7 @@ func patchNativeTOML(data []byte, before, after map[string]any) ([]byte, error) 
 		}
 	}
 	for _, path := range paths {
-		if len(path) == 1 && inPlace[path[0]] {
+		if inPlace[strings.Join(path, "\x00")] {
 			continue
 		}
 		for i, it := range items {
@@ -368,9 +360,10 @@ func patchNativeTOML(data []byte, before, after map[string]any) ([]byte, error) 
 		edits = append(edits, c)
 	}
 	var top, tables strings.Builder
+	newTables, order := map[string]string{}, [][]string(nil)
 	for _, path := range paths {
 		value, exists := keyValue(after, path)
-		if !exists || len(path) == 1 && inPlace[path[0]] {
+		if !exists || inPlace[strings.Join(path, "\x00")] {
 			continue
 		}
 		if m, ok := value.(map[string]any); ok {
@@ -381,14 +374,46 @@ func patchNativeTOML(data []byte, before, after map[string]any) ([]byte, error) 
 			tables.WriteString("\n" + text)
 			continue
 		}
-		if len(path) != 1 {
+		if len(path) > 1 && namedSettings[path[0]] {
 			return nil, fmt.Errorf("cannot write %s: entries of %s must be tables", strings.Join(path, "."), path[0])
 		}
 		text, err := tomlInline(value)
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", path[0], err)
+			return nil, fmt.Errorf("%s: %w", strings.Join(path, "."), err)
 		}
-		top.WriteString(tomlKey(path[0]) + " = " + text + "\n")
+		line := tomlKey(path[len(path)-1]) + " = " + text + "\n"
+		if len(path) == 1 {
+			top.WriteString(line)
+			continue
+		}
+		// A setting inside a table goes right below the table's header, or
+		// into a new table when the file has none.
+		parent := path[:len(path)-1]
+		at := -1
+		for _, it := range items {
+			if it.kind == unstable.Table && slices.Equal(it.path, parent) {
+				at = len(data)
+				if nl := bytes.IndexByte(data[it.start:], '\n'); nl >= 0 {
+					at = it.start + nl + 1
+				} else {
+					line = "\n" + line
+				}
+				break
+			}
+		}
+		if at >= 0 {
+			edits = append(edits, edit{start: at, end: at, text: line})
+			continue
+		}
+		key := strings.Join(parent, "\x00")
+		if _, seen := newTables[key]; !seen {
+			order = append(order, parent)
+		}
+		newTables[key] += line
+	}
+	for _, parent := range order {
+		header, _ := tomlTable(parent, nil)
+		tables.WriteString("\n" + header + newTables[strings.Join(parent, "\x00")])
 	}
 	if top.Len() > 0 {
 		// New top-level keys go after the existing ones, above any notes
@@ -422,7 +447,7 @@ func patchNativeTOML(data []byte, before, after map[string]any) ([]byte, error) 
 		}
 		out = append(out, text...)
 	}
-	parsed, err := nativeSettings(out, "codex")
+	parsed, err := nativeSettings(out, harness)
 	if err != nil {
 		return nil, fmt.Errorf("native TOML edit produced invalid TOML: %w", err)
 	}

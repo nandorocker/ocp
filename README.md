@@ -5,7 +5,7 @@
 <h1 align="center">OCP</h1>
 
 <p align="center">
-  OCP keeps OpenCode, Claude Code, and Codex on one setup, on every machine, from one <code>ocp.yaml</code> source.
+  OCP keeps OpenCode, Claude Code, Codex, Grok, and Antigravity on one setup, on every machine, from one <code>ocp.yaml</code> source.
 </p>
 
 <p align="center">
@@ -206,7 +206,7 @@ opencode
 
 ## Bring an existing setup
 
-Most people already have instructions, skills and MCP servers spread across Claude Code, Codex and OpenCode. `ocp adopt` lists them, marking each one as already in the source, new, or different between harnesses. It also flags an instruction file that is an older copy of one in your source. It only reads.
+Most people already have instructions, skills and MCP servers spread across their harnesses. `ocp adopt` lists them, marking each one as already in the source, new, or different between harnesses. It also flags an instruction file that is an older copy of one in your source. It only reads.
 
 ```bash
 ocp adopt                         # what each harness holds outside OCP
@@ -223,7 +223,7 @@ ocp adopt --write ~/.config/ocp   # no source yet: create one from it
 
 ## Let your agent manage OCP
 
-Agents edit configuration now more often than people do. OCP ships a skill that teaches Claude Code, Codex and OpenCode to make changes in the OCP source rather than in one harness's files. With it, "add the Playwright MCP, Mac only" lands in the right overlay and reaches every harness. Add it like any Git skill:
+Agents edit configuration now more often than people do. OCP ships a skill that teaches your agents to make changes in the OCP source rather than in one harness's files. With it, "add the Playwright MCP, Mac only" lands in the right overlay and reaches every harness. Add it like any Git skill:
 
 ```yaml
 skills:
@@ -236,7 +236,7 @@ The skill relies on `ocp status --json` to find the source and `ocp show --json`
 
 ### Multiple harnesses
 
-List the harnesses to manage. Without the list, OCP manages OpenCode only:
+List the harnesses to manage. Known names are `opencode`, `claude`, `codex`, `grok` and `antigravity`. Without the list, OCP manages OpenCode only:
 
 ```yaml
 version: 1
@@ -257,7 +257,7 @@ ocp apply --harness claude
 ocp reset --harness codex
 ```
 
-Launch each harness normally—no wrapper is needed. Anything a harness cannot represent is left out with a warning, and the rest still applies. Instructions, skills, agents and models carry over. MCP servers carry over to Claude Code and Codex, with secrets read at run time rather than written into their config. Model providers differ per harness, so each harness gets its own `claude:` or `codex:` block for them. Permissions and hooks are not translated. See [multi-harness support](docs/multi-harness.md) for syntax, supported content, and safety behavior.
+Launch each harness normally—no wrapper is needed. Anything a harness cannot represent is left out with a warning, and the rest still applies. Instructions, skills, agents and models carry over. MCP servers carry over too, with secrets read at run time rather than written into their config. Model providers differ per harness, so Claude Code and Codex each get their own `claude:` or `codex:` block for them. Permissions and hooks are not translated. See [multi-harness support](docs/multi-harness.md) for syntax, supported content, and safety behavior.
 
 Run `ocp` or `ocp --help` for the command overview. Use `ocp help <command>` or `ocp <command> --help` for command options and examples.
 

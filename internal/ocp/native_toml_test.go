@@ -13,7 +13,7 @@ func patchTOML(t *testing.T, data string, change func(m map[string]any)) (string
 	}
 	after := cloneMap(before)
 	change(after)
-	out, err := patchNativeTOML([]byte(data), before, after)
+	out, err := patchNativeTOML("codex", []byte(data), before, after)
 	return string(out), err
 }
 

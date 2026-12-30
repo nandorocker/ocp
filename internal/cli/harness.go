@@ -5,8 +5,8 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/nando/ocp/internal/config"
@@ -23,8 +23,8 @@ type harnessFlags []string
 
 func (h *harnessFlags) String() string { return strings.Join(*h, ",") }
 func (h *harnessFlags) Set(value string) error {
-	if value != "opencode" && value != "claude" && value != "codex" {
-		return fmt.Errorf("unknown harness %q", value)
+	if !slices.Contains(config.Harnesses, value) {
+		return fmt.Errorf("unknown harness %q; known: %s", value, strings.Join(config.Harnesses, ", "))
 	}
 	for _, old := range *h {
 		if old == value {
@@ -36,7 +36,7 @@ func (h *harnessFlags) Set(value string) error {
 }
 
 func configureHarness(f *flag.FlagSet, o *harnessOptions) {
-	f.Var(&o.targets, "harness", "target harness: opencode, claude, codex (repeatable)")
+	f.Var(&o.targets, "harness", "target harness: "+strings.Join(config.Harnesses, ", ")+" (repeatable)")
 	f.BoolVar(&o.preview, "preview", false, "preview compatibility and native file changes without writing")
 }
 
@@ -259,7 +259,7 @@ func (r *Runner) recoverHarnesses(p ocp.Paths, o harnessOptions) error {
 	}
 	for _, h := range o.targets {
 		if h == "opencode" {
-			return errors.New("--recover is for Claude/Codex native updates")
+			return errors.New("--recover does not apply to opencode")
 		}
 	}
 	for _, h := range o.targets {
@@ -272,7 +272,7 @@ func (r *Runner) recoverHarnesses(p ocp.Paths, o harnessOptions) error {
 }
 
 func (r *Runner) nativeSelections(p ocp.Paths) error {
-	for _, h := range []string{"claude", "codex"} {
+	for _, h := range ocp.NativeHarnesses() {
 		installed, err := ocp.NativeInstalled(p, h)
 		if err != nil {
 			return err
@@ -336,7 +336,7 @@ func (r *Runner) harnessStatus(p ocp.Paths, s *ocp.State, doc *config.Document) 
 	for _, h := range doc.EnabledHarnesses() {
 		enabled[h] = true
 	}
-	for _, h := range []string{"opencode", "claude", "codex"} {
+	for _, h := range config.Harnesses {
 		installed, err := harnessInstalled(p, h)
 		if err != nil {
 			return err
@@ -368,14 +368,7 @@ func harnessInstalled(p ocp.Paths, h string) (bool, error) {
 // an explicit user override by refusing to install into an unused default path.
 func nativeEnvironment(targets []string) error {
 	for _, h := range targets {
-		key := ""
-		if h == "claude" {
-			key = "CLAUDE_CONFIG_DIR"
-		}
-		if h == "codex" {
-			key = "CODEX_HOME"
-		}
-		if key != "" && os.Getenv(key) != "" {
+		if key := ocp.CustomHome(h); key != "" {
 			return fmt.Errorf("%s is set; custom native homes are not supported yet (no files changed)", key)
 		}
 	}

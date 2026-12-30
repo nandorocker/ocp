@@ -108,14 +108,11 @@ func nativeRoot(p Paths, harness string) (string, error) {
 	if p.Home == "" || !filepath.IsAbs(p.Home) {
 		return "", errors.New("native installation requires an absolute home directory")
 	}
-	switch harness {
-	case "claude":
-		return filepath.Join(p.Home, ".claude"), nil
-	case "codex":
-		return filepath.Join(p.Home, ".codex"), nil
-	default:
-		return "", fmt.Errorf("unknown native harness %q", harness)
+	h, err := nativeFor(harness)
+	if err != nil {
+		return "", err
 	}
+	return homePath(p, h.root), nil
 }
 
 func nativePath(p Paths, harness, key string) (string, error) {
@@ -127,15 +124,9 @@ func nativePath(p Paths, harness, key string) (string, error) {
 	case "state":
 		return nativeStatePath(p, harness), nil
 	case "config":
-		if harness == "claude" {
-			return filepath.Join(root, "settings.json"), nil
-		}
-		return filepath.Join(root, "config.toml"), nil
+		return homePath(p, nativeHarnesses[harness].config), nil
 	case "guide":
-		if harness == "claude" {
-			return filepath.Join(root, "CLAUDE.md"), nil
-		}
-		return filepath.Join(root, "AGENTS.md"), nil
+		return homePath(p, nativeHarnesses[harness].guide), nil
 	}
 	if !strings.HasPrefix(key, "files/") {
 		return "", fmt.Errorf("invalid native artifact %q", key)
@@ -145,9 +136,7 @@ func nativePath(p Paths, harness, key string) (string, error) {
 		return "", fmt.Errorf("invalid native artifact %q", key)
 	}
 	if strings.HasPrefix(rel, "skills/") {
-		if harness == "codex" {
-			root = filepath.Join(p.Home, ".agents")
-		}
+		root = homePath(p, nativeHarnesses[harness].skillsRoot())
 	} else if !strings.HasPrefix(rel, "agents/") {
 		return "", fmt.Errorf("invalid native artifact %q", key)
 	}
@@ -203,8 +192,8 @@ func nativeRead(path string) ([]byte, bool, error) {
 
 func loadNativeState(p Paths, harness string) (nativeState, error) {
 	s := nativeState{Version: nativeStateVersion, Files: map[string]nativeFile{}}
-	if harness != "claude" && harness != "codex" {
-		return s, fmt.Errorf("unknown native harness %q", harness)
+	if _, err := nativeFor(harness); err != nil {
+		return s, err
 	}
 	b, exists, err := nativeRead(nativeStatePath(p, harness))
 	if err != nil || !exists {
@@ -231,7 +220,7 @@ func nativeSettings(data []byte, harness string) (map[string]any, error) {
 		return m, nil
 	}
 	var err error
-	if harness == "claude" {
+	if nativeHarnesses[harness].json {
 		err = json.Unmarshal(data, &m)
 	} else {
 		err = toml.Unmarshal(data, &m)
@@ -291,16 +280,18 @@ func putKey(m map[string]any, path []string, value any, exists bool) error {
 
 func settingsKeys(harness string, settings map[string]any) []nativeKey {
 	var result []nativeKey
-	for _, k := range sortedKeys(settings) {
-		if nativeCollections[harness][k] {
-			if agents, ok := settings[k].(map[string]any); ok {
-				for _, name := range sortedKeys(agents) {
-					result = append(result, nativeKey{Path: []string{k, name}, Installed: agents[name]})
-				}
-				continue
+	var walk func(path []string, value any, depth int)
+	walk = func(path []string, value any, depth int) {
+		if table, ok := value.(map[string]any); ok && len(path) < depth {
+			for _, k := range sortedKeys(table) {
+				walk(append(path[:len(path):len(path)], k), table[k], depth)
 			}
+			return
 		}
-		result = append(result, nativeKey{Path: []string{k}, Installed: settings[k]})
+		result = append(result, nativeKey{Path: path, Installed: value})
+	}
+	for _, k := range sortedKeys(settings) {
+		walk([]string{k}, settings[k], nativeHarnesses[harness].depth[k])
 	}
 	return result
 }
@@ -429,32 +420,35 @@ func planNative(p Paths, harness string, rendered NativeSetup, reset bool) (Nati
 		if err := putKey(settings, owned.Path, owned.Original, owned.OriginalExists); err != nil {
 			return plan, err
 		}
-		if owned.CreatedParent && len(owned.Path) == 2 {
-			if parent, ok := settings[owned.Path[0]].(map[string]any); ok && len(parent) == 0 {
-				delete(settings, owned.Path[0])
+		if owned.CreatedParent {
+			for parent := owned.Path[:len(owned.Path)-1]; len(parent) > 0; parent = parent[:len(parent)-1] {
+				table, exists := keyValue(settings, parent)
+				if m, ok := table.(map[string]any); !exists || ok && len(m) > 0 {
+					break
+				}
+				if err := putKey(settings, parent, nil, false); err != nil {
+					return plan, err
+				}
 			}
 		}
 	}
 	// Snapshot which collections exist before installing, so every entry of
 	// a collection OCP creates knows it, not just the first one.
-	present := map[string]bool{}
-	for k := range settings {
-		present[k] = true
-	}
+	present := cloneMap(settings)
 	ownedBefore := map[string]bool{}
 	for _, owned := range old.Keys {
 		ownedBefore[strings.Join(owned.Path, "\x00")] = true
 	}
 	for _, owned := range settingsKeys(harness, rendered.Settings) {
 		owned.Original, owned.OriginalExists = keyValue(settings, owned.Path)
-		if len(owned.Path) == 2 {
-			owned.CreatedParent = !present[owned.Path[0]]
+		if len(owned.Path) > 1 {
+			_, had := keyValue(present, owned.Path[:len(owned.Path)-1])
+			owned.CreatedParent = !had
 			// Named entries the user wrote by hand are never replaced; an
 			// identical one is adopted and left in place on reset, and OCP
-			// may then update it. Environment variables are plain settings:
-			// overwritten, then restored.
+			// may then update it.
 			adopted := ownedBefore[strings.Join(owned.Path, "\x00")]
-			if owned.Path[0] != "env" && !adopted && owned.OriginalExists && !nativeEqual(owned.Original, owned.Installed) {
+			if namedSettings[owned.Path[0]] && !adopted && owned.OriginalExists && !nativeEqual(owned.Original, owned.Installed) {
 				conflicts.add("%s %s %q already exists and is not owned by OCP; remove it or make it identical", harness, owned.Path[0], owned.Path[1])
 				continue
 			}
@@ -466,11 +460,11 @@ func planNative(p Paths, harness string, rendered NativeSetup, reset bool) (Nati
 	}
 	if len(conflicts.Conflicts) == 0 && !reflect.DeepEqual(beforeSettings, settings) {
 		var encoded []byte
-		if harness == "claude" {
+		if nativeHarnesses[harness].json {
 			encoded, err = json.MarshalIndent(settings, "", "  ")
 			encoded = append(encoded, '\n')
 		} else {
-			encoded, err = patchNativeTOML(data, beforeSettings, settings)
+			encoded, err = patchNativeTOML(harness, data, beforeSettings, settings)
 		}
 		if len(settings) == 0 && next.ConfigOriginallyEmpty && !next.ConfigHasExternalText {
 			encoded = next.EmptyConfigData
@@ -479,7 +473,7 @@ func planNative(p Paths, harness string, rendered NativeSetup, reset bool) (Nati
 			return plan, err
 		}
 		next.ConfigInstalledHash = nativeHash(encoded)
-		keep := next.ConfigOriginalExists || len(settings) > 0 || (harness == "codex" && len(bytes.TrimSpace(encoded)) > 0)
+		keep := next.ConfigOriginalExists || len(settings) > 0 || (!nativeHarnesses[harness].json && len(bytes.TrimSpace(encoded)) > 0)
 		if err = add("config", encoded, keep, 0o600); err != nil {
 			return plan, err
 		}
