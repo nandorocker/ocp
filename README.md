@@ -245,7 +245,7 @@ config:
     codex: your-model
 ```
 
-Keep your existing profiles, shared instructions, agents, and skills. Scalar models such as `openai/your-model` still work: OCP preserves them for OpenCode, strips the known provider prefix for Codex, and reports incompatibility for Claude. Use a model mapping only where targets need different assignments.
+Keep your existing profiles, shared instructions, agents, and skills. Scalar models such as `openai/your-model` still work: OCP preserves them for OpenCode, strips the known provider prefix for Codex, and leaves Claude's own model alone with a warning. Use a model mapping only where targets need different assignments.
 
 ```sh
 ocp apply --preview
@@ -254,7 +254,7 @@ ocp apply --harness claude
 ocp reset --harness codex
 ```
 
-Launch each harness normally—no wrapper is needed. Explicit incompatible targets fail before configuration writes; default operations skip incompatible targets and keep their previous setup. Instructions, skills, agents and models carry over. MCP servers carry over to Claude Code and Codex, with secrets read at run time rather than written into their config. Model providers differ per harness, so each harness gets its own `claude:` or `codex:` block for them. Permissions and hooks are not translated. See [multi-harness support](docs/multi-harness.md) for syntax, supported content, and safety behavior.
+Launch each harness normally—no wrapper is needed. Anything a harness cannot represent is left out with a warning, and the rest still applies. Instructions, skills, agents and models carry over. MCP servers carry over to Claude Code and Codex, with secrets read at run time rather than written into their config. Model providers differ per harness, so each harness gets its own `claude:` or `codex:` block for them. Permissions and hooks are not translated. See [multi-harness support](docs/multi-harness.md) for syntax, supported content, and safety behavior.
 
 Run `ocp` or `ocp --help` for the command overview. Use `ocp help <command>` or `ocp <command> --help` for command options and examples.
 

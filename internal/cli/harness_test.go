@@ -177,7 +177,7 @@ func TestHarnessSkippedOpenCodeKeepsItsPinnedArtifacts(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := harnessRead(t, filepath.Join(p.OpenCode, "opencode.json"))
-	text := strings.Replace(harnessConfig, "    opencode: openai/gpt-5\n", "", 1)
+	text := strings.Replace(harnessConfig, "    file: agents/review.md\n", "    file: agents/review.md\n    model: {claude: sonnet, codex: gpt-5}\n", 1)
 	write(t, filepath.Join(source, "ocp.yaml"), text)
 	write(t, filepath.Join(source, "guide.md"), "Updated shared guide\n")
 	harnessRun(t, r, "apply")
@@ -296,44 +296,30 @@ func TestHarnessSetupPortableFilesAndModels(t *testing.T) {
 	}
 }
 
-func TestHarnessExplicitIncompatibilityNoWrites(t *testing.T) {
-	for _, targets := range [][]string{{"--harness", "claude"}, {"--harness", "codex", "--harness", "claude"}} {
-		t.Run(strings.Join(targets, "_"), func(t *testing.T) {
-			p, source, r, _ := harnessFixture(t, true)
-			roots := []string{p.Home, p.Data, filepath.Dir(p.StateFile), source}
-			before := harnessSnapshot(t, roots...)
-			args := append([]string{"use", "openai"}, targets...)
-			if err := r.Run(args); err == nil || !strings.Contains(err.Error(), "claude") {
-				t.Errorf("expected Claude incompatibility, got %v", err)
-			}
-			harnessUnchanged(t, before, roots...)
-		})
-	}
-}
-
-func TestHarnessUntargetedSkipRetainsNativeSelection(t *testing.T) {
-	p, source, r, out := harnessFixture(t, true)
-	write(t, filepath.Join(source, "ocp.yaml"), strings.Replace(harnessConfig, "harnesses: [opencode, claude, codex]", "harnesses: [claude, codex]", 1))
-	roots := []string{filepath.Join(p.Home, ".claude"), filepath.Join(filepath.Dir(p.StateFile), "native-claude.json")}
-	before := harnessSnapshot(t, roots...)
+func TestHarnessForeignModelStillAppliesProfile(t *testing.T) {
+	p, _, r, out := harnessFixture(t, true)
+	r.Err = out
 	out.Reset()
-	harnessRun(t, r, "use", "openai")
-	if !strings.Contains(out.String(), "claude: skipped") || !strings.Contains(out.String(), "unchanged") {
-		t.Errorf("missing skip diagnostic: %s", out.String())
+	harnessRun(t, r, "use", "openai", "--harness", "claude")
+	harnessActive(t, p, "claude", "openai")
+	if !strings.Contains(out.String(), "kept its own model") {
+		t.Errorf("missing model warning: %s", out.String())
 	}
-	harnessUnchanged(t, before, roots...)
-	harnessActive(t, p, "claude", "default")
-	harnessActive(t, p, "codex", "openai")
-	harnessActive(t, p, "opencode", "default")
+	if data, err := os.ReadFile(filepath.Join(p.Home, ".claude/settings.json")); err == nil && bytes.Contains(data, []byte("model")) {
+		t.Errorf("Claude settings carry a model OCP could not translate: %s", data)
+	}
+	if !bytes.Contains(harnessRead(t, filepath.Join(p.Home, ".claude/CLAUDE.md")), []byte("Shared harness instructions")) {
+		t.Error("shared instructions were not applied")
+	}
 }
 
-func TestHarnessAgentIncompatibilityRejectsWholeProfile(t *testing.T) {
+func TestHarnessInvalidSourceMakesNoWrites(t *testing.T) {
 	p, source, r, _ := harnessFixture(t, true)
-	write(t, filepath.Join(source, "agents/review.md"), "---\ndescription: Review changes\nmodel: openai/gpt-5\n---\nReview carefully.\n")
+	write(t, filepath.Join(source, "agents/review.md"), "---\ndescription: Review changes\nmodel: [broken]\n---\nReview carefully.\n")
 	roots := []string{p.Home, p.Data, filepath.Dir(p.StateFile)}
 	before := harnessSnapshot(t, roots...)
 	if err := r.Run([]string{"apply", "--harness", "claude"}); err == nil || !strings.Contains(err.Error(), "review") {
-		t.Errorf("expected incompatible review agent, got %v", err)
+		t.Errorf("expected invalid review agent, got %v", err)
 	}
 	harnessUnchanged(t, before, roots...)
 }
