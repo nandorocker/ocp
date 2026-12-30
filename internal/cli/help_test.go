@@ -30,7 +30,7 @@ func TestGlobalHelpDoesNotResolvePaths(t *testing.T) {
 			}
 			got := out.String()
 			for _, want := range []string{
-				"OCP manages one setup for OpenCode, Claude Code, and Codex.", "Usage: ocp [global options] <command> [arguments]", "Getting Started", "ocp setup",
+				"OCP manages one setup for OpenCode, Claude Code, Codex, Grok, and Antigravity.", "Usage: ocp [global options] <command> [arguments]", "Getting Started", "ocp setup",
 				"Commands:", "setup", "sync", "apply", "status", "import", "upgrade", "reset",
 				"Global Options:", "--help", "--version", "--no-color", "https://github.com/nandorocker/ocp",
 			} {

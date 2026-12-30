@@ -62,8 +62,8 @@ func nativeModelFor(value any, harness string) (model, warning string, err error
 // or unsafe source content is an error.
 func PrepareNative(source string, p config.Setup, harness, machine string, provider SkillProvider) (NativeSetup, error) {
 	out := NativeSetup{Settings: map[string]any{}, Files: map[string][]byte{}, Skills: map[string]string{}}
-	if harness != "claude" && harness != "codex" {
-		return NativeSetup{}, fmt.Errorf("unsupported native harness %q", harness)
+	if _, err := nativeFor(harness); err != nil {
+		return NativeSetup{}, err
 	}
 	source, err := filepath.Abs(source)
 	if err != nil {
@@ -82,6 +82,12 @@ func PrepareNative(source string, p config.Setup, harness, machine string, provi
 		value := p.Config[key]
 		switch key {
 		case "model":
+			if harness == "antigravity" {
+				if models, ok := value.(map[string]any); ok && models[harness] != nil {
+					out.Warnings = append(out.Warnings, "antigravity: omitted config.model; choose its main model in Antigravity. OCP sets the models of its agents only")
+				}
+				continue
+			}
 			model, warning, err := nativeModelFor(value, harness)
 			if err != nil {
 				return NativeSetup{}, fmt.Errorf("config.model: %w", err)
@@ -89,7 +95,11 @@ func PrepareNative(source string, p config.Setup, harness, machine string, provi
 			if warning != "" {
 				out.Warnings = append(out.Warnings, fmt.Sprintf("%s: kept its own model: %s", harness, warning))
 			}
-			if model != "" {
+			switch {
+			case model == "":
+			case harness == "grok":
+				out.Settings["models"] = map[string]any{"default": model}
+			default:
 				out.Settings[key] = model
 			}
 		case "agent": // Translated below, including config-only agents.
@@ -142,20 +152,33 @@ func PrepareNative(source string, p config.Setup, harness, machine string, provi
 			out.MCP[server.Name] = native
 			continue
 		}
-		native, warning, err := codexMCPServer(server, source)
+		render, table := codexMCPServer, "mcp_servers"
+		switch harness {
+		case "grok":
+			render = grokMCPServer
+		case "antigravity":
+			render, table = antigravityMCPServer, "mcpServers"
+		}
+		native, warning, err := render(server, source)
 		if err != nil {
 			return NativeSetup{}, err
 		}
 		if warning != "" {
-			out.Warnings = append(out.Warnings, "codex: "+warning)
+			out.Warnings = append(out.Warnings, harness+": "+warning)
 			continue
 		}
-		mcp, _ := out.Settings["mcp_servers"].(map[string]any)
+		mcp, _ := out.Settings[table].(map[string]any)
 		if mcp == nil {
 			mcp = map[string]any{}
-			out.Settings["mcp_servers"] = mcp
+			out.Settings[table] = mcp
 		}
 		mcp[server.Name] = native
+	}
+	if harness == "grok" {
+		// Grok also reads Claude Code's own instructions and MCP servers. Both
+		// already come from this setup, so they would load twice, and entries
+		// meant for Claude alone would reach Grok.
+		out.Settings["compat"] = map[string]any{"claude": map[string]any{"agents": false, "mcps": false}}
 	}
 	if err := mergeHarnessBlock(out.Settings, harness, p); err != nil {
 		return NativeSetup{}, err
@@ -315,14 +338,15 @@ func nativeAgent(source, harness, name string, base map[string]any, a config.Age
 			native["model"] = model
 		}
 	}
-	if harness == "claude" {
+	ext := nativeHarnesses[harness].agentExt
+	if ext == ".md" {
 		data, err = yaml.Marshal(native)
 		data = append(append(append([]byte("---\n"), data...), []byte("---\n")...), body...)
-		return "agents/" + name + ".md", data, warning, err
+		return "agents/" + name + ext, data, warning, err
 	}
 	native["developer_instructions"] = string(body)
 	data, err = toml.Marshal(native)
-	return "agents/" + name + ".toml", data, warning, err
+	return "agents/" + name + ext, data, warning, err
 }
 
 func nativeKeys(values map[string]any) []string {
@@ -418,6 +442,9 @@ func nativeSkillSafe(path, harness string) error {
 		if !ok || strings.TrimSpace(value) == "" {
 			return fmt.Errorf("SKILL.md requires a non-empty %s", key)
 		}
+	}
+	if harness == "antigravity" && values["disable-model-invocation"] == true {
+		return unsupported("SKILL.md sets disable-model-invocation, which antigravity would ignore")
 	}
 	if harness == "codex" {
 		for _, key := range nativeKeys(values) {

@@ -26,7 +26,7 @@ func configureAdopt(f *flag.FlagSet, o *adoptOptions) {
 	f.StringVar(&o.write, "write", "", "create a new OCP source in this directory from the inventory")
 }
 
-// adopt inventories what Claude Code, Codex and OpenCode hold outside OCP
+// adopt inventories what each harness holds outside OCP
 // and compares it with the source. It only reads, unless --write is given
 // for a new source.
 func (r *Runner) adopt(p ocp.Paths, args []string) error {
@@ -65,7 +65,7 @@ func (r *Runner) adopt(p ocp.Paths, args []string) error {
 				}
 			}
 		}
-		for _, h := range []string{"opencode", "claude", "codex"} {
+		for _, h := range config.Harnesses {
 			if seen[h] || h == "opencode" {
 				harnesses = append(harnesses, h)
 			}
@@ -106,7 +106,7 @@ func (r *Runner) adopt(p ocp.Paths, args []string) error {
 }
 
 // adoptionConflicts plans, without writing, what setup would install into
-// Claude Code and Codex from the new source, and reports what would stop it.
+// harnesses other than OpenCode from the new source, and reports what would stop it.
 func adoptionConflicts(p ocp.Paths, dir string, harnesses []string) []string {
 	doc, err := config.Load(filepath.Join(dir, config.FileName))
 	if err != nil {

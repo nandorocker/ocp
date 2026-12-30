@@ -33,7 +33,7 @@ func (r *Runner) statusJSON(p ocp.Paths, s *ocp.State) error {
 		source = c
 	}
 	out := statusDoc{Source: source, ConfigFile: filepath.Join(source, config.FileName), AutoCommit: s.AutoCommit, Machine: s.Machine, Harnesses: []string{"opencode"}, Installed: []string{}}
-	for _, h := range []string{"opencode", "claude", "codex"} {
+	for _, h := range config.Harnesses {
 		if installed, err := harnessInstalled(p, h); err == nil && installed {
 			out.Installed = append(out.Installed, h)
 		}
