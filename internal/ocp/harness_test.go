@@ -141,8 +141,21 @@ func TestNativeAssignmentMapCannotFallBackToFrontmatter(t *testing.T) {
 	source := t.TempDir()
 	nativeFixture(t, source, "agent.md", "---\ndescription: Review\nmodel:\n  codex: gpt-source\n---\nReview\n")
 	p := config.Profile{Agents: map[string]config.Agent{"reviewer": {File: "agent.md", Config: map[string]any{"model": map[string]any{"claude": "opus"}}}}}
-	if _, err := PrepareNativeProfile(source, p, "codex", "", nil); err == nil || !strings.Contains(err.Error(), "no entry") {
-		t.Fatalf("error=%v", err)
+	out, err := PrepareNativeProfile(source, p, "codex", "", nil)
+	if agent := string(out.Files["agents/reviewer.toml"]); err != nil || agent == "" || strings.Contains(agent, "gpt-source") {
+		t.Fatalf("agent=%q error=%v", agent, err)
+	}
+}
+
+func TestOpenCodeIgnoresModelForOtherHarnesses(t *testing.T) {
+	p := config.Profile{Name: "default", Config: map[string]any{"model": map[string]any{"claude": "opus"}, "share": "disabled"}}
+	dest := filepath.Join(t.TempDir(), "out")
+	if _, err := renderProfile(dest, t.TempDir(), p, nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	got := string(nativeTestRead(t, filepath.Join(dest, "opencode.json")))
+	if strings.Contains(got, "model") || !strings.Contains(got, "share") {
+		t.Fatalf("opencode.json=%s", got)
 	}
 }
 

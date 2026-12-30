@@ -45,7 +45,7 @@ Read the changed code and report actionable findings.
 
 ## Models
 
-Scalar assignments retain their OpenCode meaning, including custom provider IDs. For other harnesses, OCP translates known provider prefixes only: `openai/<id>` to Codex's `<id>`, and `anthropic/<id>` to Claude's `<id>`. Cross-provider assignments are incompatible; there is no model substitution. Recognizable native scalar names are accepted for their own harness.
+Scalar assignments retain their OpenCode meaning, including custom provider IDs. For other harnesses, OCP translates known provider prefixes only: `openai/<id>` to Codex's `<id>`, and `anthropic/<id>` to Claude's `<id>`. A model from another provider is left out with a warning, and that harness keeps the model it already has; there is no model substitution. The rest of the profile still applies. Recognizable native scalar names are accepted for their own harness.
 
 For exceptions, replace a scalar with a mapping:
 
@@ -63,7 +63,7 @@ agents:
       codex: your-review-model
 ```
 
-Mappings also work in `agents.<name>.config.model`, native `config.agent.<name>.model`, and agent-file frontmatter. Missing target entries mean unavailable, not an implicit fallback. Within profile inheritance, mappings merge per harness; scalar/map changes replace the previous value. An agent assignment overrides its source-frontmatter model rather than filling missing entries from that source.
+Mappings also work in `agents.<name>.config.model`, native `config.agent.<name>.model`, and agent-file frontmatter. A mapping without an entry for a harness leaves that harness's own model alone, so `model: {opencode: ...}` sets a model for OpenCode only. Within profile inheritance, mappings merge per harness; scalar/map changes replace the previous value. An agent assignment overrides its source-frontmatter model rather than filling missing entries from that source.
 
 Model compatibility covers representation, not account access, model availability, or equivalent capabilities. Native user/project/managed configuration precedence still applies.
 
@@ -75,15 +75,15 @@ Model compatibility covers representation, not account access, model availabilit
 - A removed active profile is reported as unavailable; select a replacement explicitly.
 - An explicit incompatible target aborts before configuration writes, including when several targets were explicitly requested.
 - Untargeted incompatible destinations are visibly skipped, preserving their files and previous selection. If all targets are skipped, the command fails.
-- One incompatible effective agent model rejects the entire profile for that target.
+- Something a harness cannot represent, such as another provider's model or a skill with unsupported frontmatter, is left out with a warning. It never stops the rest of the profile. Invalid or unsafe source content still does.
 - `ocp list` shows compatibility and selections when `harnesses` is declared. `ocp status` includes installed native selections.
 - `ocp sync` honors configured destinations.
 
 ## What carries over
 
-Supported shared content includes instruction files, profile guides, host instructions, portable skills, MCP servers, and agent bodies/descriptions/models. The agent adapter accepts `name`, `description`, `model`, `prompt` for config-only agents, and `mode: subagent` or `all`. Other options are rejected, not silently weakened.
+Supported shared content includes instruction files, profile guides, host instructions, portable skills, MCP servers, and agent bodies/descriptions/models. The agent adapter accepts `name`, `description`, `model`, `prompt` for config-only agents, and `mode: subagent` or `all`. An agent with any other option is skipped whole with a warning, not installed in a weaker form. The same goes for a skill whose `SKILL.md` frontmatter Codex does not support, such as `disable-model-invocation`.
 
-From `config:`, the native adapters translate `model`, Codex's `model_reasoning_effort` and `mcp`. Settings that only shape OpenCode itself are omitted with a warning: `provider`, `providers`, `plugin`, `plugins`, `$schema`, `compaction`, `theme`, `autoupdate`, `share`, `keybinds`, `tui`, `formatter`, `lsp`, `small_model`, `username`, `layout`, `snapshot` and `watcher`. A profile's `files/` directory is OpenCode-only too. Anything else, such as `permission`, `tools`, `hooks` or `experimental`, would change behaviour if dropped, so it makes the profile unavailable for Claude Code and Codex.
+From `config:`, the native adapters translate `model`, Codex's `model_reasoning_effort` and `mcp`. Settings that only shape OpenCode itself are omitted with a warning: `provider`, `providers`, `plugin`, `plugins`, `$schema`, `compaction`, `theme`, `autoupdate`, `share`, `keybinds`, `tui`, `formatter`, `lsp`, `small_model`, `username`, `layout`, `snapshot` and `watcher`. A profile's `files/` directory is OpenCode-only too. Anything else, such as `permission`, `tools`, `hooks` or `experimental`, is omitted with a warning too: Claude Code and Codex keep their own permissions and hooks, so set those in the harness itself.
 
 ## MCP servers
 

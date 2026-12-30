@@ -15,6 +15,14 @@ func openCodeProfile(source string, p config.Profile) (config.Profile, error) {
 	p.Config = cloneMap(p.Config)
 	selectModel := func(values map[string]any, label string) error {
 		if value, ok := values["model"]; ok {
+			if models, mapped := value.(map[string]any); mapped && models["opencode"] == nil && !strings.HasPrefix(label, "agents.") {
+				// A model meant for other harnesses leaves OpenCode's own alone.
+				if err := config.ValidateModel(value); err != nil {
+					return fmt.Errorf("%s.model: %w", label, err)
+				}
+				delete(values, "model")
+				return nil
+			}
 			model, err := config.ResolveModel(value, "opencode")
 			if err != nil {
 				return fmt.Errorf("%s.model: %w", label, err)

@@ -28,8 +28,38 @@ type NativeProfile struct {
 	MCP map[string]any
 }
 
+// unsupportedError marks valid source content a harness cannot represent. The
+// item is left out with a warning; it never stops the rest of the setup.
+type unsupportedError struct{ reason string }
+
+func (e unsupportedError) Error() string { return e.reason }
+
+func unsupported(format string, args ...any) error {
+	return unsupportedError{fmt.Sprintf(format, args...)}
+}
+
+// nativeModelFor returns the harness's model, or "" to leave its own choice
+// alone. A mapping without an entry for the harness is a deliberate omission;
+// a model from another provider gets a warning.
+func nativeModelFor(value any, harness string) (model, warning string, err error) {
+	if err := config.ValidateModel(value); err != nil {
+		return "", "", err
+	}
+	if models, ok := value.(map[string]any); ok {
+		if _, exists := models[harness]; !exists {
+			return "", "", nil
+		}
+	}
+	model, err = config.ResolveModel(value, harness)
+	if err != nil {
+		return "", err.Error(), nil
+	}
+	return model, "", nil
+}
+
 // PrepareNativeProfile translates only settings whose native meaning is known.
-// Unsupported behavior is an error, not a silently weakened configuration.
+// What the harness cannot represent is left out whole, with a warning. Invalid
+// or unsafe source content is an error.
 func PrepareNativeProfile(source string, p config.Profile, harness, machine string, provider SkillProvider) (NativeProfile, error) {
 	out := NativeProfile{Settings: map[string]any{}, Files: map[string][]byte{}, Skills: map[string]string{}}
 	if harness != "claude" && harness != "codex" {
@@ -52,9 +82,12 @@ func PrepareNativeProfile(source string, p config.Profile, harness, machine stri
 		value := p.Config[key]
 		switch key {
 		case "model":
-			model, err := config.ResolveModel(value, harness)
+			model, warning, err := nativeModelFor(value, harness)
 			if err != nil {
 				return NativeProfile{}, fmt.Errorf("config.model: %w", err)
+			}
+			if warning != "" {
+				out.Warnings = append(out.Warnings, fmt.Sprintf("%s: kept its own model: %s", harness, warning))
 			}
 			if model != "" {
 				out.Settings[key] = model
@@ -67,7 +100,8 @@ func PrepareNativeProfile(source string, p config.Profile, harness, machine stri
 			out.Warnings = append(out.Warnings, fmt.Sprintf("%s: omitted OpenCode-only config.%s", harness, key))
 		case "model_reasoning_effort":
 			if harness != "codex" {
-				return NativeProfile{}, fmt.Errorf("config.%s is unsupported for %s", key, harness)
+				out.Warnings = append(out.Warnings, fmt.Sprintf("%s: omitted Codex-only config.%s", harness, key))
+				continue
 			}
 			effort, ok := value.(string)
 			if !ok {
@@ -80,7 +114,8 @@ func PrepareNativeProfile(source string, p config.Profile, harness, machine stri
 			}
 			out.Settings[key] = effort
 		default:
-			return NativeProfile{}, fmt.Errorf("config.%s is not supported by the %s adapter", key, harness)
+			// Permissions, tools and hooks land here: the harness keeps its own.
+			out.Warnings = append(out.Warnings, fmt.Sprintf("%s: omitted config.%s, which OCP cannot translate", harness, key))
 		}
 	}
 	if len(p.Plugins) > 0 {
@@ -160,75 +195,19 @@ func PrepareNativeProfile(source string, p config.Profile, harness, machine stri
 				return NativeProfile{}, fmt.Errorf("config.agent.%s must be an object", name)
 			}
 		}
-		a := p.Agents[name]
-		var body []byte
-		front := map[string]any{}
-		if a.File != "" {
-			data, err := readSource(source, a.File, false)
-			if err != nil {
-				return NativeProfile{}, fmt.Errorf("agent %q: %w", name, err)
-			}
-			front, body, err = nativeFrontmatter(data)
-			if err != nil {
-				return NativeProfile{}, fmt.Errorf("agent %q: %w", name, err)
-			}
-			if _, exists := front["prompt"]; exists {
-				return NativeProfile{}, fmt.Errorf("agent %q: unsupported frontmatter option prompt; put instructions in the Markdown body", name)
-			}
-		}
-		// Validate every layer's options even if another layer overrides them.
-		for _, layer := range []map[string]any{base, front, a.Config} {
-			if err := nativeAgentOptions(layer); err != nil {
-				return NativeProfile{}, fmt.Errorf("agent %q: %w", name, err)
-			}
-		}
-		values := mergeMap(mergeMap(base, front), a.Config)
-		// Frontmatter and assignment models are defaults/overrides, not another
-		// inheritance layer. A missing target in an assignment map cannot fall
-		// back to the source model implicitly.
-		for _, layer := range []map[string]any{base, front, a.Config} {
-			if model, exists := layer["model"]; exists {
-				values["model"] = model
-			}
-		}
-		if prompt, exists := values["prompt"]; exists {
-			if a.File != "" {
-				return NativeProfile{}, fmt.Errorf("agent %q: prompt override with a source file is unsupported", name)
-			}
-			text := prompt.(string)
-			if strings.Contains(text, "{file:") {
-				return NativeProfile{}, fmt.Errorf("agent %q: prompt file references are unsupported", name)
-			}
-			body = []byte(text)
-		}
-		description, _ := values["description"].(string)
-		if strings.TrimSpace(description) == "" {
-			return NativeProfile{}, fmt.Errorf("agent %q requires a non-empty description for %s", name, harness)
-		}
-		native := map[string]any{"name": name, "description": description}
-		if value, exists := values["model"]; exists {
-			model, err := config.ResolveModel(value, harness)
-			if err != nil {
-				return NativeProfile{}, fmt.Errorf("agent %q model: %w", name, err)
-			}
-			if model != "" {
-				native["model"] = model
-			}
-		}
-		var data []byte
-		if harness == "claude" {
-			data, err = yaml.Marshal(native)
-			data = append(append(append([]byte("---\n"), data...), []byte("---\n")...), body...)
-			out.Files["agents/"+name+".md"] = data
-		} else {
-			native["developer_instructions"] = string(body)
-			data, err = toml.Marshal(native)
-			path := "agents/" + name + ".toml"
-			out.Files[path] = data
+		path, data, warning, err := nativeAgent(source, harness, name, base, p.Agents[name])
+		var skip unsupportedError
+		if errors.As(err, &skip) {
+			out.Warnings = append(out.Warnings, fmt.Sprintf("%s: skipped agent %q: %s", harness, name, skip.reason))
+			continue
 		}
 		if err != nil {
 			return NativeProfile{}, fmt.Errorf("agent %q: %w", name, err)
 		}
+		if warning != "" {
+			out.Warnings = append(out.Warnings, fmt.Sprintf("%s: agent %q uses the default model: %s", harness, name, warning))
+		}
+		out.Files[path] = data
 	}
 	instructions := append([]string(nil), p.Instructions...)
 	if machine != "" {
@@ -265,7 +244,11 @@ func PrepareNativeProfile(source string, p config.Profile, harness, machine stri
 			return NativeProfile{}, err
 		}
 		// Match copyTree's rejection of symlinks/special files without copying.
-		if err := nativeSkillSafe(path, harness); err != nil {
+		var skip unsupportedError
+		if err := nativeSkillSafe(path, harness); errors.As(err, &skip) {
+			out.Warnings = append(out.Warnings, fmt.Sprintf("%s: skipped skill %q: %s", harness, filepath.Base(path), skip.reason))
+			continue
+		} else if err != nil {
 			return NativeProfile{}, fmt.Errorf("skill %q: %w", skill.Source, err)
 		}
 		base := filepath.Base(path)
@@ -275,6 +258,74 @@ func PrepareNativeProfile(source string, p config.Profile, harness, machine stri
 		out.Skills[base] = path
 	}
 	return out, nil
+}
+
+// nativeAgent renders one subagent in the harness's own format.
+func nativeAgent(source, harness, name string, base map[string]any, a config.Agent) (path string, data []byte, warning string, err error) {
+	fail := func(err error) (string, []byte, string, error) { return "", nil, "", err }
+	var body []byte
+	front := map[string]any{}
+	if a.File != "" {
+		data, err := readSource(source, a.File, false)
+		if err != nil {
+			return fail(err)
+		}
+		front, body, err = nativeFrontmatter(data)
+		if err != nil {
+			return fail(err)
+		}
+		if _, exists := front["prompt"]; exists {
+			return fail(unsupported("frontmatter option prompt; put instructions in the Markdown body"))
+		}
+	}
+	// Validate every layer's options even if another layer overrides them.
+	for _, layer := range []map[string]any{base, front, a.Config} {
+		if err := nativeAgentOptions(layer); err != nil {
+			return fail(err)
+		}
+	}
+	values := mergeMap(mergeMap(base, front), a.Config)
+	// Frontmatter and assignment models are defaults/overrides, not another
+	// inheritance layer. A missing target in an assignment map cannot fall
+	// back to the source model implicitly.
+	for _, layer := range []map[string]any{base, front, a.Config} {
+		if model, exists := layer["model"]; exists {
+			values["model"] = model
+		}
+	}
+	if prompt, exists := values["prompt"]; exists {
+		if a.File != "" {
+			return fail(unsupported("prompt override with a source file"))
+		}
+		text := prompt.(string)
+		if strings.Contains(text, "{file:") {
+			return fail(unsupported("prompt file references"))
+		}
+		body = []byte(text)
+	}
+	description, _ := values["description"].(string)
+	if strings.TrimSpace(description) == "" {
+		return fail(unsupported("%s requires a non-empty description", harness))
+	}
+	native := map[string]any{"name": name, "description": description}
+	if value, exists := values["model"]; exists {
+		var model string
+		model, warning, err = nativeModelFor(value, harness)
+		if err != nil {
+			return fail(fmt.Errorf("model: %w", err))
+		}
+		if model != "" {
+			native["model"] = model
+		}
+	}
+	if harness == "claude" {
+		data, err = yaml.Marshal(native)
+		data = append(append(append([]byte("---\n"), data...), []byte("---\n")...), body...)
+		return "agents/" + name + ".md", data, warning, err
+	}
+	native["developer_instructions"] = string(body)
+	data, err = toml.Marshal(native)
+	return "agents/" + name + ".toml", data, warning, err
 }
 
 func nativeKeys(values map[string]any) []string {
@@ -299,10 +350,10 @@ func nativeAgentOptions(values map[string]any) error {
 			}
 		case "mode":
 			if values[key] != "subagent" && values[key] != "all" {
-				return fmt.Errorf("mode must be subagent or all for native subagents")
+				return unsupported("mode must be subagent or all for native subagents")
 			}
 		default:
-			return fmt.Errorf("unsupported option %q for native subagents", key)
+			return unsupported("option %q has no equivalent for native subagents", key)
 		}
 	}
 	return nil
@@ -376,7 +427,7 @@ func nativeSkillSafe(path, harness string) error {
 			switch key {
 			case "name", "description", "license", "compatibility", "metadata":
 			default:
-				return fmt.Errorf("SKILL.md field %q is not portable to codex", key)
+				return unsupported("SKILL.md field %q is not portable to codex", key)
 			}
 		}
 	}
