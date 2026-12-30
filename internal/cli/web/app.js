@@ -21,6 +21,16 @@ function el(tag, props = {}, ...children) {
   return node;
 }
 
+function icon(name) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("class", "icon");
+  svg.setAttribute("aria-hidden", "true");
+  const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
+  use.setAttribute("href", `#i-${name}`);
+  svg.append(use);
+  return svg;
+}
+
 // Colours are set through CSSOM, which the page's content policy allows.
 function tint(node, harness) { node.style.setProperty("--c", `var(--${harness})`); return node; }
 
@@ -119,14 +129,14 @@ function drawBay() {
   const focused = document.activeElement?.dataset?.key;
   const harnesses = state.harnesses;
   const head = el("tr", {}, el("th", { scope: "col" }, el("span", { className: "hidden", textContent: "Entry" })),
-    ...harnesses.map(h => tint(el("th", { scope: "col" }, NAMES[h.name] || h.name, h.installed ? null : el("small", { textContent: "not installed" })), h.name)),
+    ...harnesses.map(h => tint(el("th", { scope: "col" }, el("i"), NAMES[h.name] || h.name, h.installed ? null : el("small", { textContent: "not installed" })), h.name)),
     el("th", { scope: "col", className: "where" }, el("span", { className: "hidden", textContent: "Machine" })),
     el("th", { scope: "col", className: "drop" }, el("span", { className: "hidden", textContent: "Remove" })));
   const rows = [];
   for (const [section, title] of GROUPS) {
     const entries = state.entries.filter(e => e.section === section);
     if (!entries.length) continue;
-    rows.push(el("tr", { className: "group" }, el("th", { scope: "rowgroup", colSpan: harnesses.length + 3, textContent: title })));
+    rows.push(el("tr", { className: "group" }, el("th", { scope: "rowgroup", colSpan: harnesses.length + 3 }, icon(section), title, el("span", { className: "count", textContent: entries.length }))));
     for (const entry of entries) rows.push(drawRow(entry, harnesses));
   }
   if (!rows.length && !state.error) rows.push(el("tr", {}, el("td", { colSpan: harnesses.length + 3, className: "quiet", textContent: "Nothing here yet. Open ocp.yaml under Files to add the first instruction, skill or MCP server." })));
@@ -159,7 +169,7 @@ function drawRow(entry, harnesses) {
   });
   return el("tr", { className: "row" }, el("th", { scope: "row" }, name, from ? el("small", { textContent: from }) : null), ...cells,
     el("td", { className: "where" }, where(entry, name, only)),
-    el("td", { className: "drop" }, el("button", { type: "button", className: "remove", textContent: "Remove", "aria-label": `Remove ${name}`, onclick: () => remove(entry, name) })));
+    el("td", { className: "drop" }, el("button", { type: "button", className: "remove", title: "Remove", "aria-label": `Remove ${name}`, onclick: () => remove(entry, name) }, icon("close"))));
 }
 
 function where(entry, name, only) {
@@ -198,10 +208,12 @@ function drawMachines() {
   $("machines").replaceChildren(...state.machines.map(m => {
     const plugs = el("span", { className: "plugs", role: "img", "aria-label": m.harnesses.map(h => NAMES[h] || h).join(", ") || "no harness", title: m.harnesses.map(h => NAMES[h] || h).join(", ") },
       ...m.harnesses.map(h => tint(el("i"), h)));
-    return el("li", {}, el("strong", { textContent: m.machine }), m.harnesses.length ? plugs : null,
-      el("div", { className: `state-${m.state}`, textContent: words[m.state] }),
-      m.state === "problem" && !m.current ? el("div", { className: "quiet", textContent: m.error }) : null,
-      el("div", { className: "quiet", textContent: m.current ? "this machine" : m.seen ? `seen ${ago(m.time)}${m.auto ? "" : ", syncs by hand"}` : "" }));
+    return el("li", { className: `state-${m.state}` },
+      el("div", { className: "name" }, el("strong", { textContent: m.machine }), icon({ current: "check", problem: "alert" }[m.state] || "clock")),
+      el("p", { className: "word", textContent: words[m.state] }),
+      m.state === "problem" && !m.current ? el("p", { className: "quiet", textContent: m.error }) : null,
+      el("div", { className: "foot" }, m.harnesses.length ? plugs : el("span"),
+        el("span", { className: "when", textContent: m.current ? "this machine" : m.seen ? `${ago(m.time)}${m.auto ? "" : ", syncs by hand"}` : "" })));
   }));
 }
 
@@ -213,7 +225,7 @@ function drawHistory() {
   const shown = showAll ? state.history : state.history.slice(0, 6);
   $("history").replaceChildren(...shown.map((c, i) => el("li", { className: c.undone ? "undone" : "" },
     el("p", { textContent: c.subject, title: (c.files || []).join("\n") }),
-    el("p", { className: "quiet", textContent: c.undone ? `${ago(c.time)}, undone` : ago(c.time) }),
+    el("p", { className: "when", textContent: c.undone ? `${ago(c.time)}, undone` : ago(c.time) }),
     c.undone || (i === state.history.length - 1 && state.history.length < 30) ? null : el("button", { type: "button", textContent: c.undoes ? "Redo" : "Undo", "aria-label": `${c.undoes ? "Redo" : "Undo"}: ${c.subject}`, onclick: () => undo(c) }))),
   ...(state.history.length > 6 ? [el("li", {}, el("button", { type: "button", id: "more", textContent: showAll ? "Show fewer" : "Show more", onclick: () => { showAll = !showAll; drawHistory(); } }))] : []));
 }

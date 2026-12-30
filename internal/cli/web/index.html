@@ -8,14 +8,30 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
+<svg class="sprite" aria-hidden="true">
+  <symbol id="i-instructions" viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6zM14 3v5h5M9 13h7M9 17h5"/></symbol>
+  <symbol id="i-skills" viewBox="0 0 24 24"><path d="M12 3l2.4 5.6L20 11l-5.6 2.4L12 19l-2.4-5.6L4 11l5.6-2.4zM19 17v4M17 19h4"/></symbol>
+  <symbol id="i-mcp" viewBox="0 0 24 24"><path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4"/></symbol>
+  <symbol id="i-agents" viewBox="0 0 24 24"><rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 8V4M9 13v1M15 13v1M10 17h4M2 13v3M22 13v3"/></symbol>
+  <symbol id="i-plugins" viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><path d="M16.5 4v7M13 7.5h7"/></symbol>
+  <symbol id="i-machines" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></symbol>
+  <symbol id="i-changes" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 7v5l3.5 2"/></symbol>
+  <symbol id="i-files" viewBox="0 0 24 24"><path d="M3 6a2 2 0 0 1 2-2h4l2 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 13 4 4L19 7"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16.5h.01"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+</svg>
 <header class="top">
-  <div>
-    <h1 id="headline">Loading the setup</h1>
-    <p id="summary" class="quiet"></p>
-  </div>
+  <p class="brand"><img src="icon.svg" alt="" width="30" height="30">OCP</p>
   <button id="sync" class="primary" type="button">Sync now</button>
 </header>
-<p id="problem" class="problem" role="alert" hidden></p>
+<div class="lead">
+  <h1 id="headline">Loading the setup</h1>
+  <p id="summary" class="quiet"></p>
+  <p id="problem" class="problem" role="alert" hidden></p>
+</div>
+<section class="machines" aria-labelledby="machines-title"><h2 id="machines-title"><svg class="icon" aria-hidden="true"><use href="#i-machines"/></svg>Machines</h2><ul id="machines" class="plain"></ul></section>
 <main>
   <section class="bay" aria-labelledby="bay-title">
     <h2 id="bay-title" class="hidden">What each harness gets</h2>
@@ -23,9 +39,8 @@
     <details id="notes" class="notes" hidden><summary id="notes-title"></summary><ul id="notes-list" class="plain"></ul></details>
   </section>
   <aside>
-    <section aria-labelledby="machines-title"><h2 id="machines-title">Machines</h2><ul id="machines" class="plain"></ul></section>
-    <section aria-labelledby="history-title"><h2 id="history-title">Changes</h2><ol id="history" class="plain"></ol></section>
-    <section aria-labelledby="files-title"><h2 id="files-title">Files</h2><ul id="files" class="plain"></ul></section>
+    <section aria-labelledby="history-title"><h2 id="history-title"><svg class="icon" aria-hidden="true"><use href="#i-changes"/></svg>Changes</h2><ol id="history" class="plain"></ol></section>
+    <section aria-labelledby="files-title"><h2 id="files-title"><svg class="icon" aria-hidden="true"><use href="#i-files"/></svg>Files</h2><ul id="files" class="plain"></ul></section>
   </aside>
 </main>
 <div id="pending" class="pending" hidden>
@@ -34,12 +49,12 @@
   <button id="apply" class="primary" type="button">Apply changes</button>
 </div>
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
-<dialog id="editor" aria-labelledby="editor-name">
+<dialog id="editor" class="sheet" aria-labelledby="editor-name">
   <form method="dialog">
-    <h2 id="editor-name"></h2>
+    <div class="sheet-top"><h2 id="editor-name"></h2><button id="editor-close" class="round" type="button" aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></div>
     <textarea id="editor-text" spellcheck="false" aria-labelledby="editor-name"></textarea>
     <p id="editor-error" class="problem" role="alert" hidden></p>
-    <div class="actions"><button id="editor-close" type="button">Close</button><button id="editor-save" class="primary" type="button">Save and apply</button></div>
+    <div class="actions"><button id="editor-save" class="primary" type="button">Save and apply</button></div>
   </form>
 </dialog>
 <dialog id="ask" class="ask" aria-labelledby="ask-title">
