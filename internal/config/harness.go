@@ -9,12 +9,31 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// EnabledHarnesses returns the declared harnesses, defaulting to OpenCode.
-func (d *Document) EnabledHarnesses() []string {
+// EnabledHarnesses returns the harnesses of one machine: its own list if it
+// has one, else the shared list, else OpenCode.
+func (d *Document) EnabledHarnesses(machine string) []string {
+	if own := d.Machines[machine].Harnesses; len(own) > 0 {
+		return slices.Clone(own)
+	}
 	if len(d.Harnesses) == 0 {
 		return []string{"opencode"}
 	}
-	return append([]string(nil), d.Harnesses...)
+	return slices.Clone(d.Harnesses)
+}
+
+// AllHarnesses returns every harness that is enabled on some machine.
+func (d *Document) AllHarnesses() []string {
+	used := d.EnabledHarnesses("")
+	for _, overlay := range d.Machines {
+		used = append(used, overlay.Harnesses...)
+	}
+	var out []string
+	for _, h := range Harnesses {
+		if slices.Contains(used, h) {
+			out = append(out, h)
+		}
+	}
+	return out
 }
 
 // Harnesses lists every harness OCP can manage.

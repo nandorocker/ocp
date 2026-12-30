@@ -546,7 +546,7 @@ func (r *Runner) install(p ocp.Paths, source string, auto, bootstrap, force, tak
 			state = &ocp.State{Version: 1, Source: source, AutoCommit: auto, Machine: machine}
 		}
 		state.Source, state.Machine = source, machine
-		if e := nativeEnvironment(doc.EnabledHarnesses()); e != nil {
+		if e := nativeEnvironment(doc.EnabledHarnesses(machine)); e != nil {
 			return nil, e
 		}
 		if e := r.refreshHarnesses(p, state, doc, harnessOptions{force: force}, bootstrap); e != nil {

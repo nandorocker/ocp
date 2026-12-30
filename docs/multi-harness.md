@@ -11,7 +11,7 @@ version: 1
 harnesses: [opencode, claude, codex, grok, antigravity]
 ```
 
-The list must be non-empty and contain unique known names. Repeat `--harness` on `apply` to override the list for that invocation, including a destination not normally enabled:
+The list must be non-empty and contain unique known names. A machine with other harnesses gets its own list under `machines.<name>.harnesses`, which replaces this one there. Repeat `--harness` on `apply` to override the list for that invocation, including a destination not normally enabled:
 
 ```sh
 ocp apply --harness claude --harness codex

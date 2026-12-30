@@ -34,6 +34,8 @@ type Document struct {
 // MachineOverlay holds per-machine overrides applied on top of the shared
 // setup. Keys are machine names; values never nest further.
 type MachineOverlay struct {
+	// Harnesses replaces the shared list on this machine.
+	Harnesses    []string         `yaml:"harnesses,omitempty"`
 	Config       map[string]any   `yaml:"config,omitempty"`
 	Instructions []string         `yaml:"instructions,omitempty"`
 	Skills       []Skill          `yaml:"skills,omitempty"`
@@ -238,6 +240,7 @@ func mergeComposition(base, child composition) composition {
 
 func cloneMachineOverlay(o MachineOverlay) MachineOverlay {
 	return MachineOverlay{
+		Harnesses:    append([]string(nil), o.Harnesses...),
 		Config:       cloneMap(o.Config),
 		Instructions: append([]string(nil), o.Instructions...),
 		Skills:       append([]Skill(nil), o.Skills...),
@@ -462,6 +465,11 @@ func parseDocument(node *yaml.Node) (*Document, error) {
 	if doc.Machines, err = parseMachines(values["machines"], "configuration"); err != nil {
 		return nil, err
 	}
+	for name, overlay := range doc.Machines {
+		if overlay.Harnesses != nil && doc.Harnesses == nil {
+			return nil, fmt.Errorf("machine %q has harnesses:, which also needs a top-level harnesses: list for the other machines", name)
+		}
+	}
 	if doc.Config, err = nativeMap(values["config"], "config"); err != nil {
 		return nil, err
 	}
@@ -502,11 +510,14 @@ func parseMachines(node *yaml.Node, label string) (map[string]MachineOverlay, er
 			return nil, err
 		}
 		overlayLabel := label + " machines " + name
-		values, err := mapping(node.Content[i+1], overlayLabel, "config", "claude", "codex", "instructions", "skills", "plugins", "agents", "disabled")
+		values, err := mapping(node.Content[i+1], overlayLabel, "harnesses", "config", "claude", "codex", "instructions", "skills", "plugins", "agents", "disabled")
 		if err != nil {
 			return nil, err
 		}
 		overlay := MachineOverlay{only: map[string]Only{}}
+		if overlay.Harnesses, err = harnesses(values["harnesses"]); err != nil {
+			return nil, fmt.Errorf("%s: %w", overlayLabel, err)
+		}
 		if overlay.Config, err = nativeMap(values["config"], overlayLabel+" config"); err != nil {
 			return nil, err
 		}

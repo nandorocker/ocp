@@ -416,3 +416,15 @@ config:
 		t.Errorf("opencode.json: %s", native)
 	}
 }
+
+func TestHarnessListOfOneMachine(t *testing.T) {
+	p, source, r, _ := harnessFixture(t, false)
+	if err := ocp.SaveState(p, ocp.State{Source: source, Machine: "mac"}); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(source, "ocp.yaml"), harnessConfig+"machines:\n  mac:\n    harnesses: [claude]\n")
+	harnessRun(t, r, "apply")
+	if got := installedHarnesses(p); !reflect.DeepEqual(got, []string{"claude"}) {
+		t.Fatalf("installed = %v", got)
+	}
+}

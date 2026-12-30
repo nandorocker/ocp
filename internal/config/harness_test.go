@@ -17,15 +17,29 @@ func TestEnabledHarnesses(t *testing.T) {
 		{"harnesses: [codex, claude, opencode]\n", []string{"codex", "claude", "opencode"}},
 	} {
 		doc := loadText(t, "version: 1\n"+tc.text)
-		if got := doc.EnabledHarnesses(); !reflect.DeepEqual(got, tc.want) {
+		if got := doc.EnabledHarnesses(""); !reflect.DeepEqual(got, tc.want) {
 			t.Fatalf("EnabledHarnesses() = %v, want %v", got, tc.want)
 		}
-		got := doc.EnabledHarnesses()
+		got := doc.EnabledHarnesses("")
 		got[0] = "changed"
-		if !reflect.DeepEqual(doc.EnabledHarnesses(), tc.want) {
+		if !reflect.DeepEqual(doc.EnabledHarnesses(""), tc.want) {
 			t.Fatal("accessor exposed mutable harness list")
 		}
 	}
+}
+
+func TestMachineHarnesses(t *testing.T) {
+	doc := loadText(t, "version: 1\nharnesses: [opencode, claude]\nmachines:\n  windy:\n    harnesses: [claude, antigravity]\n  mac:\n    skills: [a]\n")
+	for machine, want := range map[string][]string{"windy": {"claude", "antigravity"}, "mac": {"opencode", "claude"}, "other": {"opencode", "claude"}} {
+		if got := doc.EnabledHarnesses(machine); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: %v, want %v", machine, got, want)
+		}
+	}
+	if got := doc.AllHarnesses(); !reflect.DeepEqual(got, []string{"opencode", "claude", "antigravity"}) {
+		t.Errorf("AllHarnesses() = %v", got)
+	}
+	assertHarnessLoadError(t, "version: 1\nmachines:\n  windy:\n    harnesses: [claude]\n")
+	assertHarnessLoadError(t, "version: 1\nharnesses: [claude]\nmachines:\n  windy:\n    harnesses: [nope]\n")
 }
 
 func TestInvalidHarnesses(t *testing.T) {

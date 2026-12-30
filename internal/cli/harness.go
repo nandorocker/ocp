@@ -70,7 +70,7 @@ func multiHarness(d *config.Document, o harnessOptions) bool {
 // refreshHarnesses resolves and preflights all selected targets before native
 // writes. Explicit target incompatibility aborts the entire invocation.
 func (r *Runner) refreshHarnesses(p ocp.Paths, s *ocp.State, d *config.Document, o harnessOptions, bootstrap bool) error {
-	targets := d.EnabledHarnesses()
+	targets := d.EnabledHarnesses(s.Machine)
 	explicit := len(o.targets) > 0
 	if explicit {
 		targets = append([]string(nil), o.targets...)
@@ -338,7 +338,7 @@ func (r *Runner) harnessStatus(p ocp.Paths, s *ocp.State, doc *config.Document) 
 		fmt.Fprintf(r.Out, "Machine: %s\n", s.Machine)
 	}
 	enabled := map[string]bool{}
-	for _, h := range doc.EnabledHarnesses() {
+	for _, h := range doc.EnabledHarnesses(s.Machine) {
 		enabled[h] = true
 	}
 	for _, h := range config.Harnesses {

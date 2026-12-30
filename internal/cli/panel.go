@@ -228,7 +228,7 @@ func (s *panelServer) state() (*panelState, error) {
 		// The file can still be repaired in the panel's editor.
 		out.Error = err.Error()
 	} else {
-		for _, h := range doc.EnabledHarnesses() {
+		for _, h := range doc.AllHarnesses() {
 			installed, _ := harnessInstalled(s.p, h)
 			out.Harnesses = append(out.Harnesses, panelHarness{h, installed})
 		}

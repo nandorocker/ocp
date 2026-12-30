@@ -47,7 +47,7 @@ func (r *Runner) statusJSON(p ocp.Paths, s *ocp.State) error {
 	if doc, err := sourceDocument(s); err != nil {
 		out.Error = err.Error()
 	} else {
-		out.Harnesses = doc.EnabledHarnesses()
+		out.Harnesses = doc.EnabledHarnesses(s.Machine)
 	}
 	enc := json.NewEncoder(r.Out)
 	enc.SetIndent("", "  ")
