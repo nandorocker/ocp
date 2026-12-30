@@ -198,10 +198,15 @@ func (r *Runner) refreshHarnesses(p ocp.Paths, s *ocp.State, d *config.Document,
 			return err
 		}
 	}
+	var conflicts []string
 	for i := range selected {
 		item := &selected[i]
 		if item.harness == "opencode" {
 			item.openCode, err = ocp.PrepareOpenCodeInstall(p, s.Source, item.profile, provider, *s, o.force)
+			if d := new(ocp.DriftError); errors.As(err, &d) {
+				conflicts = append(conflicts, "opencode: "+d.Error()+"; move the edits into the source, then rerun with --force")
+				continue
+			}
 			if err != nil {
 				return err
 			}
@@ -218,9 +223,16 @@ func (r *Runner) refreshHarnesses(p ocp.Paths, s *ocp.State, d *config.Document,
 			continue
 		}
 		item.plan, err = ocp.PlanNativeInstall(p, item.harness, item.profile.Name, item.rendered)
+		if found := conflictLines(item.harness, err); found != nil {
+			conflicts = append(conflicts, found...)
+			continue
+		}
 		if err != nil {
 			return fmt.Errorf("%s: %w", item.harness, err)
 		}
+	}
+	if len(conflicts) > 0 {
+		return conflictsError(conflicts)
 	}
 	available := 0
 	for _, item := range selected {
@@ -278,6 +290,30 @@ func (r *Runner) refreshHarnesses(p ocp.Paths, s *ocp.State, d *config.Document,
 	return nil
 }
 
+// conflictLines returns the conflicts in err, one line each, naming the
+// harness, or nil when err is something else.
+func conflictLines(harness string, err error) []string {
+	found := new(ocp.ConflictError)
+	if !errors.As(err, &found) {
+		return nil
+	}
+	lines := make([]string, len(found.Conflicts))
+	for i, c := range found.Conflicts {
+		lines[i] = harness + ": " + c
+	}
+	return lines
+}
+
+// conflictsError reports every conflict of every harness at once. Planning
+// writes nothing, so they can all be fixed before the next attempt.
+func conflictsError(conflicts []string) error {
+	noun := "conflicts"
+	if len(conflicts) == 1 {
+		noun = "conflict"
+	}
+	return fmt.Errorf("%d %s to resolve first; no harness was changed:\n  %s", len(conflicts), noun, strings.Join(conflicts, "\n  "))
+}
+
 func (r *Runner) recoverHarnesses(p ocp.Paths, o harnessOptions) error {
 	if len(o.targets) == 0 || o.preview {
 		return errors.New("--recover requires explicit --harness targets and cannot be combined with --preview")
@@ -314,6 +350,7 @@ func (r *Runner) nativeSelections(p ocp.Paths) error {
 
 func (r *Runner) resetHarnesses(p ocp.Paths, targets []string, preview bool) error {
 	var plans []ocp.NativeInstallPlan
+	var conflicts []string
 	for _, h := range targets {
 		if h == "opencode" {
 			continue
@@ -326,10 +363,17 @@ func (r *Runner) resetHarnesses(p ocp.Paths, targets []string, preview bool) err
 			continue
 		}
 		plan, err := ocp.PlanNativeReset(p, h)
+		if found := conflictLines(h, err); found != nil {
+			conflicts = append(conflicts, found...)
+			continue
+		}
 		if err != nil {
 			return err
 		}
 		plans = append(plans, plan)
+	}
+	if len(conflicts) > 0 {
+		return conflictsError(conflicts)
 	}
 	for _, plan := range plans {
 		if preview {

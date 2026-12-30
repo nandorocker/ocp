@@ -370,6 +370,28 @@ func TestHarnessRepeatedApplyAllTargets(t *testing.T) {
 	}
 }
 
+func TestHarnessListsConflictsOfEveryHarnessAndWritesNothing(t *testing.T) {
+	p, source, r, _ := harnessFixture(t, false)
+	files := []string{".claude/agents/review.md", ".codex/agents/review.toml"}
+	for _, f := range files {
+		write(t, filepath.Join(p.Home, f), "User-owned agent\n")
+	}
+	roots := []string{p.Home, p.Data, filepath.Dir(p.StateFile), source}
+	before := harnessSnapshot(t, roots...)
+	for _, args := range [][]string{{"apply", "--preview"}, {"apply"}} {
+		err := r.Run(args)
+		if err == nil || !strings.Contains(err.Error(), "2 conflicts to resolve first") {
+			t.Fatalf("%v: %v", args, err)
+		}
+		for _, f := range files {
+			if !strings.Contains(err.Error(), filepath.Join(p.Home, f)) {
+				t.Errorf("%v does not name %s: %v", args, f, err)
+			}
+		}
+	}
+	harnessUnchanged(t, before, roots...)
+}
+
 func TestHarnessNativeCollisionPreflightAvoidsOtherTargetWrites(t *testing.T) {
 	for _, collision := range []string{".claude/agents/review.md", ".codex/agents/review.toml"} {
 		t.Run(collision, func(t *testing.T) {

@@ -114,6 +114,6 @@ ocp sync                 # also commit, pull and push when the source is a Git r
 ```
 
 - If `apply` reports that generated files have drifted, someone edited a rendered file. Move that edit into the source first. Only then run `ocp apply --force`, which overwrites the drifted files.
-- If it says a setting or table "was edited outside OCP" or "is not owned by OCP", a harness file conflicts with what OCP owns. Explain the conflict to the user. There is no force option for it.
+- If it says a setting or table "was edited outside OCP" or "is not owned by OCP", a harness file conflicts with what OCP owns. `ocp apply --preview` lists every conflict at once, without changing anything. Explain them to the user. There is no force option for them.
 - To see whether a profile has grown too large, check its context estimate with `ocp show <profile>`. Add a large skill set to one profile rather than to the root.
 - Do not run `ocp reset` unless the user asks for it. It detaches OCP from every harness.
