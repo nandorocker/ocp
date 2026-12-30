@@ -22,6 +22,12 @@ type statusDoc struct {
 	Harnesses []string `json:"harnesses"`
 	Installed []string `json:"installed"`
 	Error     string   `json:"error,omitempty"`
+	// LastSync is how the last sync or apply here went; Auto is this
+	// machine's schedule, absent when off.
+	LastSync *ocp.Activity `json:"last_sync,omitempty"`
+	Auto     *ocp.Auto     `json:"auto,omitempty"`
+	// Machines is what every machine last reported, this one included.
+	Machines []machineReport `json:"machines,omitempty"`
 }
 
 // statusJSON reports where the source lives and what each harness runs, so
@@ -32,12 +38,12 @@ func (r *Runner) statusJSON(p ocp.Paths, s *ocp.State) error {
 	if c, err := canonical(s.Source); err == nil {
 		source = c
 	}
-	out := statusDoc{Source: source, ConfigFile: filepath.Join(source, config.FileName), AutoCommit: s.AutoCommit, Machine: s.Machine, Harnesses: []string{"opencode"}, Installed: []string{}}
-	for _, h := range config.Harnesses {
-		if installed, err := harnessInstalled(p, h); err == nil && installed {
-			out.Installed = append(out.Installed, h)
-		}
+	out := statusDoc{Source: source, ConfigFile: filepath.Join(source, config.FileName), AutoCommit: s.AutoCommit, Machine: s.Machine, Harnesses: []string{"opencode"}, Installed: installedHarnesses(p)}
+	if last := ocp.LoadActivity(p); !last.Time.IsZero() {
+		out.LastSync = &last
 	}
+	out.Auto, _ = ocp.LoadAuto(p)
+	out.Machines = machineReports(source)
 	if doc, err := sourceDocument(s); err != nil {
 		out.Error = err.Error()
 	} else {

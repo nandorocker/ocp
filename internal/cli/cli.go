@@ -66,7 +66,11 @@ type Runner struct {
 	Getwd    func() (string, error)
 	// ExecReplace replaces the process (ocp secret exec); tests inject it.
 	ExecReplace func(command, env []string) error
-	c           *color.Writer
+	// Command runs a program with standard input (systemctl, launchctl, the
+	// notify command), and OS names the platform; tests inject both.
+	Command func(stdin, name string, args ...string) error
+	OS      string
+	c       *color.Writer
 }
 
 func (r *Runner) defaults() {
@@ -161,6 +165,12 @@ func (r *Runner) Run(args []string) error {
 		return r.status(p, args[1:])
 	case "show":
 		return r.show(p, args[1:])
+	case "history":
+		return r.history(p, args[1:])
+	case "undo":
+		return r.undo(p, args[1:])
+	case "auto":
+		return r.auto(p, args[1:])
 	case "reset":
 		return r.reset(p, args[1:])
 	case "import":
@@ -585,6 +595,18 @@ func (r *Runner) apply(p ocp.Paths, args []string) error {
 	if e != nil {
 		return e
 	}
+	return r.applyLocked(p, s, options)
+}
+
+func (r *Runner) applyLocked(p ocp.Paths, s *ocp.State, options harnessOptions) error {
+	e := r.applySource(p, s, options)
+	if !options.preview && len(options.targets) == 0 {
+		r.record(p, s.Source, e, true)
+	}
+	return e
+}
+
+func (r *Runner) applySource(p ocp.Paths, s *ocp.State, options harnessOptions) error {
 	doc, e := sourceDocument(s)
 	if e != nil {
 		return e
@@ -635,15 +657,60 @@ func (r *Runner) sync(p ocp.Paths, args []string) error {
 	if e != nil {
 		return e
 	}
+	_, e = r.syncLocked(p, s, syncOptions{force: options.force})
+	return e
+}
+
+type syncOptions struct {
+	force bool
+	// auto is an unattended run: it takes back a merge that conflicts, and
+	// leaves the harnesses alone when they already have this commit.
+	auto bool
+}
+
+// syncLocked syncs and applies the source, records how it went and tells the
+// other machines. It returns the changes that came from elsewhere.
+func (r *Runner) syncLocked(p ocp.Paths, s *ocp.State, o syncOptions) ([]repository.Change, error) {
+	rr, e := r.syncSource(p, s, o)
+	r.record(p, s.Source, e, true)
+	if !rr.NoGit {
+		r.shareReport(p, s)
+	}
+	if e != nil || rr.From == "" {
+		return nil, e
+	}
+	received, e := repository.Between(s.Source, rr.From, rr.To)
+	if e != nil {
+		return nil, nil
+	}
+	return received, nil
+}
+
+func (r *Runner) syncSource(p ocp.Paths, s *ocp.State, o syncOptions) (repository.Result, error) {
 	message := "ocp: synchronize configuration"
 	if s.Machine != "" {
 		message = "sync from " + s.Machine
 	}
 	rr, e := repository.Sync(s.Source, s.AutoCommit, message)
 	if e != nil {
-		return fmt.Errorf("sync repository: %w", e)
+		if o.auto {
+			if abortErr := repository.AbortMerge(s.Source); abortErr != nil {
+				e = errors.Join(e, abortErr)
+			}
+		}
+		return rr, fmt.Errorf("sync repository: %w", e)
+	}
+	if !rr.NoGit {
+		_ = repository.FetchReports(s.Source)
 	}
 	r.reportRepository(rr)
+	if last := ocp.LoadActivity(p); o.auto && !rr.NoGit && last.Error == "" && last.Version == r.Version && last.Applied == repository.Head(s.Source) {
+		return rr, nil
+	}
+	return rr, r.applySynced(p, s, rr, o.force)
+}
+
+func (r *Runner) applySynced(p ocp.Paths, s *ocp.State, rr repository.Result, force bool) error {
 	source, e := canonical(s.Source)
 	if e != nil {
 		return e
@@ -660,7 +727,7 @@ func (r *Runner) sync(p ocp.Paths, args []string) error {
 		if !s.AutoCommit {
 			return errors.New("Git skill lock changed but auto-commit is disabled; commit ocp.lock manually")
 		}
-		lockResult, e := repository.Sync(source, true, "ocp: lock skills")
+		lockResult, e := repository.Sync(source, true, repository.LockMessage)
 		if e != nil {
 			return fmt.Errorf("commit skill lock: %w", e)
 		}
@@ -671,10 +738,10 @@ func (r *Runner) sync(p ocp.Paths, args []string) error {
 		return e
 	}
 	if doc.Harnesses != nil {
-		return r.refreshHarnesses(p, s, doc, harnessOptions{force: options.force}, false)
+		return r.refreshHarnesses(p, s, doc, harnessOptions{force: force}, false)
 	}
-	result, e := ocp.Render(ocp.RenderOptions{Paths: p, Source: source, Force: options.force, SkillProvider: provider, Machine: s.Machine})
-	if d := new(ocp.DriftError); errors.As(e, &d) && !options.force {
+	result, e := ocp.Render(ocp.RenderOptions{Paths: p, Source: source, Force: force, SkillProvider: provider, Machine: s.Machine})
+	if d := new(ocp.DriftError); errors.As(e, &d) && !force {
 		return r.confirmDrift(p, s, d, "sync")
 	}
 	if e != nil {
@@ -750,7 +817,11 @@ func (r *Runner) status(p ocp.Paths, args []string) error {
 	} else {
 		line("opencode", r.c.Style(color.ANSIDim, "not installed"))
 	}
-	return r.nativeSelections(p)
+	if e := r.nativeSelections(p); e != nil {
+		return e
+	}
+	r.syncStatus(p, s)
+	return nil
 }
 func (r *Runner) reset(p ocp.Paths, args []string) error {
 	options, e := parseHarness("reset", args)

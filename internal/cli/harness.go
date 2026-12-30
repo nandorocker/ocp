@@ -11,6 +11,7 @@ import (
 
 	"github.com/nando/ocp/internal/config"
 	"github.com/nando/ocp/internal/ocp"
+	"github.com/nando/ocp/internal/repository"
 	"github.com/nando/ocp/internal/skills"
 )
 
@@ -353,7 +354,23 @@ func (r *Runner) harnessStatus(p ocp.Paths, s *ocp.State, doc *config.Document) 
 		}
 		fmt.Fprintf(r.Out, "%s: %s\n", h, state)
 	}
+	r.syncStatus(p, s)
 	return nil
+}
+
+// syncStatus says how syncing goes here and where the other machines stand.
+func (r *Runner) syncStatus(p ocp.Paths, s *ocp.State) {
+	if last := lastSync(ocp.LoadActivity(p)); last != "" {
+		fmt.Fprintln(r.Out, "Last sync: "+last)
+	}
+	auto, _ := ocp.LoadAuto(p)
+	fmt.Fprintln(r.Out, "Automatic sync: "+autoLabel(auto))
+	head := repository.Head(s.Source)
+	for _, m := range machineReports(s.Source) {
+		if m.Machine != s.Machine {
+			fmt.Fprintf(r.Out, "%s: %s (seen %s)\n", m.Machine, m.state(head), ago(m.Time))
+		}
+	}
 }
 
 // harnessInstalled reports whether a harness runs OCP's setup.

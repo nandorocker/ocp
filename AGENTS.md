@@ -42,7 +42,7 @@ Packages (all `internal/`):
 | `importer` | Best-effort import from OpenCode and OPM configurations |
 | `color` | Semantic terminal coloring wrapper |
 
-CLI uses stdlib `flag` — not cobra/spf13. Command surface is flat: `setup, sync, apply, status, show, adopt, import, upgrade, reset, secret, version`.
+CLI uses stdlib `flag` — not cobra/spf13. Command surface is flat: `setup, sync, apply, status, show, history, undo, auto, adopt, import, upgrade, reset, secret, version`.
 
 ## Conventions
 
@@ -56,6 +56,7 @@ CLI uses stdlib `flag` — not cobra/spf13. Command surface is flat: `setup, syn
 - **Atomic writes everywhere.** All state files use temp-file-then-rename (`atomicFile`, `writeLock`). Generated setups render into a temp dir, then rename to an immutable timestamped release and update a symlink atomically via temp-symlink-rename.
 - **File permissions.** Private data gets `0o600` (state, lock, generated content). Directories get `0o700`.
 - **Advisory lock.** `syscalls.Flock` on `~/.config/.opencode.ocp.lock` prevents concurrent OCP operations. Every command that modifies state calls `AcquireLock`.
+- **Unattended runs.** `ocp auto run` must never prompt, leave conflict markers in the source, or repeat a message. Anything it can hit belongs in `autoRun` with a test in `auto_test.go`. How a sync or apply went is recorded in `activity.json`.
 - **Drift tracking.** Each rendered setup contains `.ocp-manifest.json` with SHA-256 hashes. `ocp.Render()` compares current files against the manifest before applying.
 - **Source safety.** Path walking validates no symlinks escape the source tree (`sourcePathSafe`, `within`). Skill sources cannot reference outside the canonical directory.
 - **XDG paths.** Default locations derive from `HOME` + `XDG_CONFIG_HOME`/`XDG_DATA_HOME`/`XDG_STATE_HOME`. Override via env vars or by constructing custom `ocp.Paths` in tests.

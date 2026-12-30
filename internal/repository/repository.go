@@ -17,7 +17,15 @@ type Result struct {
 	Fetched   bool
 	Merged    bool
 	Pushed    bool
+	// From and To bound what a fetch brought in; empty when nothing did.
+	From, To string
 }
+
+// FetchError means the remote could not be reached or read.
+type FetchError struct{ Err error }
+
+func (e *FetchError) Error() string { return "fetch upstream: " + e.Err.Error() }
+func (e *FetchError) Unwrap() error { return e.Err }
 
 // Sync commits (when requested), fetches, reconciles, and pushes source.
 // It never rebases, resets, discards changes, or force-pushes.
@@ -70,13 +78,15 @@ func Sync(source string, autoCommit bool, message string) (Result, error) {
 
 	before, _ := upstreamOID(root)
 	if _, err := git(root, "fetch"); err != nil {
-		return result, fmt.Errorf("fetch upstream: %w", err)
+		return result, &FetchError{err}
 	}
 	after, err := upstreamOID(root)
 	if err != nil {
 		return result, fmt.Errorf("resolve upstream after fetch: %w", err)
 	}
-	result.Fetched = before != after
+	if result.Fetched = before != after; result.Fetched {
+		result.From, result.To = before, after
+	}
 
 	local, remote, err := divergence(root)
 	if err != nil {
@@ -197,6 +207,9 @@ func commitIfChanged(root, message string) (bool, error) {
 	var exitErr *exec.ExitError
 	if !errors.As(err, &exitErr) {
 		return false, fmt.Errorf("inspect staged changes: %w", err)
+	}
+	if files := summary(root); files != "" && message != LockMessage {
+		message += ": " + files
 	}
 	if _, err := git(root, "commit", "-m", message); err != nil {
 		return false, fmt.Errorf("commit repository changes: %w", err)
