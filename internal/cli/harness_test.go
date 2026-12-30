@@ -164,6 +164,10 @@ func harnessSnapshot(t *testing.T, roots ...string) map[string]string {
 				result[path] = "link:" + link
 				return err
 			}
+			if entry.Name() == "activity.json" {
+				// How the last attempt went is recorded even when it was refused.
+				return nil
+			}
 			if entry.IsDir() {
 				result[path] = "directory"
 			} else {

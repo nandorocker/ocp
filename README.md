@@ -204,6 +204,31 @@ opencode
 
 `ocp sync` uses the current branch's configured upstream, safely merges non-conflicting divergence, pushes local canonical changes when automatic commits are enabled, resolves locked Git skills, and applies the result to each harness.
 
+### Keep machines in step
+
+```bash
+ocp auto on --every 15m --notify '<command>'   # on each machine
+ocp auto                                       # is it on, and how did the last run go
+ocp auto off
+```
+
+`ocp auto on` schedules the sync with a systemd user timer on Linux or a launch agent on macOS. It is set per machine; syncing a source never switches it on elsewhere.
+
+- **Unfinished edits:** a run is skipped while the source was edited in the last five minutes.
+- **Messages:** `--notify` takes any shell command that reads a message from standard input. It is told about changes that arrived from another machine, about a new problem (once), and when the problem is over. A machine that is merely offline is reported after four failed runs.
+- **Conflicts:** when two machines changed the same lines, the merge is taken back and reported. Run `ocp sync` to resolve it by hand.
+- **Other machines:** `ocp status` shows whether each one is up to date, and when it was last seen. Each machine publishes that under `refs/ocp/machines/` in the source's own repository, so it adds no commits.
+
+### Take a change back
+
+```bash
+ocp history          # recent changes, with their ids
+ocp undo             # reverse the newest one, here and on every synced machine
+ocp undo 1a2b3c4d    # reverse one in particular; later changes stay
+```
+
+`ocp undo` needs a source kept in Git. It adds a commit rather than rewriting history, so an undo can be undone. If later changes touch the same lines, or the result would not be a valid setup, it refuses and changes nothing.
+
 ## Bring an existing setup
 
 Most people already have instructions, skills and MCP servers spread across their harnesses. `ocp adopt` lists them, marking each one as already in the source, new, or different between harnesses. It also flags an instruction file that is an older copy of one in your source. It only reads.

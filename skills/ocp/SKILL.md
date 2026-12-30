@@ -128,4 +128,6 @@ ocp sync                 # also commit, pull and push when the source is a Git r
 - If `apply` reports that generated files have drifted, someone edited a rendered file. Move that edit into the source first. Only then run `ocp apply --force`, which overwrites the drifted files.
 - If it says a setting or table "was edited outside OCP" or "is not owned by OCP", a harness file conflicts with what OCP owns. `ocp apply --preview` lists every conflict at once, without changing anything. Explain them to the user. There is no force option for them.
 - `ocp show` estimates how much context the setup loads before the first prompt. Check it before adding a large skill set, and limit such a set to the machine that needs it.
+- `ocp history --json` lists recent changes. `ocp undo <id>` reverses one here and on every synced machine; use `--preview` first, and ask the user before undoing a change you did not make.
+- With automatic sync on (`auto` in `ocp status --json`), an edit is committed and sent to the other machines once it has rested for five minutes. Finish and preview a change in one go.
 - Do not run `ocp reset` unless the user asks for it. It detaches OCP from every harness.
