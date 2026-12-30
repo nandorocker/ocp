@@ -4,8 +4,8 @@ A live, in-terminal preview for designing how OCP prints things: colors, effects
 
 ```bash
 make preview                       # all scenarios
-make preview SCENARIOS="overview router"
-tools/preview/watch.sh apple       # same thing, without make
+make preview SCENARIOS="setup notices"
+tools/preview/watch.sh many        # same thing, without make
 ```
 
 Stop with `Ctrl-C`. Judge colors in **your own terminal**: its theme changes how basic ANSI colors look, which is the point.
@@ -14,13 +14,13 @@ Stop with `Ctrl-C`. Judge colors in **your own terminal**: its theme changes how
 
 | File | Purpose |
 |------|---------|
-| `theme.go` | Every color and effect as a named style (`origin.root`, `src.local`, `active`, `muted`, …). **Start here.** The header comment lists the ANSI options. |
-| `render.go` | Layout: tree, tables, collapsing, ASCII fallback. |
-| `data.go` | Fixture profiles that mirror the real config (root skills, `extends`, machine MCP, disabled entries, an 84-skill profile). Edit it to test an edge case. |
+| `theme.go` | Every color and effect as a named style (`machine`, `src.local`, `override`, `warn`, …). **Start here.** The header comment lists the ANSI options. |
+| `render.go` | Layout: tables, collapsing, ASCII fallback. |
+| `data.go` | Fixtures that mirror a real config (shared and per-machine entries, an override, disabled entries, a long skill list). Edit it to test an edge case. |
 | `main.go` | Scenario picker and the plain-output section. |
 | `watch.sh` | The watcher. `inotifywait` on Linux, polling elsewhere. |
 
-Scenarios: `overview` (root and profile tree), `router` (single-profile detail), `mixed` (a profile that overrides inherited values), `apple` (long list collapsed by repository), `notices` (warnings, drift, ok), `plain` (no color, ASCII glyphs, as when piped or under `NO_COLOR`), `all`.
+Scenarios: `setup` (everything `ocp show` can draw), `many` (a long skill list grouped by repository), `notices` (warnings), `plain` (no color, ASCII glyphs, as when piped or under `NO_COLOR`), `all`.
 
 ## Choosing colors
 

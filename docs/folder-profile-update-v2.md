@@ -1,3 +1,5 @@
+> **Superseded.** Profiles were removed from OCP: `ocp.yaml` is one setup for every harness and machine. This document describes the earlier design and is kept for its history. See the [README](../README.md) for how OCP works now, and #19 for where it is going.
+
 # OCP — Source Layout and Profile File Structure PRD
 
 ## 1. Summary

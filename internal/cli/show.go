@@ -2,7 +2,6 @@ package cli
 
 import (
 	"encoding/json"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -25,7 +24,7 @@ const (
 	// collapseAt is the number of skills above which the detail view groups
 	// skills by repository unless --all is given.
 	collapseAt = 8
-	// markOverride flags an entry that replaces a different inherited value.
+	// markOverride flags an entry that replaces a different shared value.
 	markOverride = "*"
 )
 
@@ -39,16 +38,14 @@ func configureShow(f *flag.FlagSet, o *showOptions) {
 	f.BoolVar(&o.all, "all", false, "list every skill instead of grouping by repository")
 }
 
-// showEntry is one resolved entry of a section. Origin is "global", "profile"
-// or "extends <profile>"; entries that come from a machine overlay have a
-// Machine instead. Override means the entry replaces a different value that a
-// lower layer defined.
+// showEntry is one resolved entry of a section. Machine names the machine
+// whose overlay supplies it and is empty for shared entries. Override means
+// the entry replaces a different value that the shared setup defines.
 type showEntry struct {
 	Name     string `json:"name"`
 	Kind     string `json:"kind,omitempty"`   // git, local, npm, path, remote, stdio
 	Source   string `json:"source,omitempty"` // repository for Git skills
 	Ref      string `json:"ref,omitempty"`
-	Origin   string `json:"origin,omitempty"`
 	Machine  string `json:"machine,omitempty"`
 	Override bool   `json:"override,omitempty"`
 }
@@ -65,14 +62,10 @@ func (e showEntry) label() string {
 	return e.Kind
 }
 
-// own reports whether the profile itself declares the entry.
-func (e showEntry) own() bool { return e.Machine == "" && e.Origin == config.OriginProfile }
+type showDoc struct {
+	Current  string   `json:"current_machine,omitempty"`
+	Machines []string `json:"machines,omitempty"`
 
-type showProfile struct {
-	Name         string      `json:"name"`
-	Active       bool        `json:"active"`
-	Extends      string      `json:"extends,omitempty"`
-	Hosts        []string    `json:"hosts,omitempty"`
 	Models       []showEntry `json:"models,omitempty"`
 	Skills       []showEntry `json:"skills,omitempty"`
 	Plugins      []showEntry `json:"plugins,omitempty"`
@@ -80,32 +73,16 @@ type showProfile struct {
 	Providers    []showEntry `json:"providers,omitempty"`
 	Agents       []showEntry `json:"agents,omitempty"`
 	Instructions []showEntry `json:"instructions,omitempty"`
-	Files        []showEntry `json:"files,omitempty"`
 	// Disabled names skills and plugins switched off with `disabled:`.
 	Disabled []string `json:"disabled,omitempty"`
-	// Context is an estimate for this machine; host-limited profiles that
-	// do not render here have none.
-	Context *ocp.ContextEstimate `json:"context,omitempty"`
-}
-
-type showGlobal struct {
-	Skills  []showEntry `json:"skills,omitempty"`
-	Plugins []showEntry `json:"plugins,omitempty"`
-}
-
-type showDoc struct {
-	Current  string        `json:"current_machine,omitempty"`
-	Active   string        `json:"active,omitempty"`
-	Machines []string      `json:"machines,omitempty"`
-	Global   *showGlobal   `json:"global,omitempty"`
-	Profiles []showProfile `json:"profiles"`
-	Warnings []string      `json:"warnings,omitempty"`
+	// Context is an estimate for this machine.
+	Context  *ocp.ContextEstimate `json:"context,omitempty"`
+	Warnings []string             `json:"warnings,omitempty"`
 }
 
 func (r *Runner) show(p ocp.Paths, args []string) error {
 	var o showOptions
-	profile, err := parseShow(args, &o)
-	if err != nil {
+	if err := parse("show", args, func(f *flag.FlagSet) { configureShow(f, &o) }); err != nil {
 		return err
 	}
 	state, err := sourceState(p)
@@ -120,37 +97,12 @@ func (r *Runner) show(p ocp.Paths, args []string) error {
 	if err != nil {
 		return err
 	}
-	ex, err := doc.ExplainFromDir(source)
-	if err != nil {
-		return err
-	}
-	active, _ := ocp.ActiveProfile(p)
-
-	out := showDoc{Current: state.Machine, Active: active, Machines: ex.Machines, Profiles: []showProfile{}}
-	estimates := contextEstimates(p, source, doc, state.Machine)
-	for _, v := range ex.Profiles {
-		if profile == "" || v.Profile.Name == profile {
-			sp := buildShowProfile(v, source, v.Profile.Name == active)
-			sp.Disabled = append([]string(nil), v.Profile.Disabled...)
-			if est, ok := estimates[v.Profile.Name]; ok {
-				sp.Context = &est
-			}
-			out.Profiles = append(out.Profiles, sp)
-		}
-	}
-	if profile != "" && len(out.Profiles) == 0 {
-		names := make([]string, 0, len(ex.Profiles))
-		for _, v := range ex.Profiles {
-			names = append(names, v.Profile.Name)
-		}
-		return fmt.Errorf("unknown profile %q; available: %s", profile, strings.Join(names, ", "))
-	}
-	if profile == "" {
-		out.Global = buildShowGlobal(doc, source)
-		out.Warnings = append(out.Warnings, ex.Warnings...)
-		if files := unreferencedLocal(source, ex); len(files) > 0 {
-			out.Warnings = append(out.Warnings, unreferencedText(files))
-		}
+	ex := doc.Explain()
+	out := buildShow(ex, source)
+	out.Current, out.Machines = state.Machine, ex.Machines
+	out.Context = contextEstimate(p, source, doc, state.Machine)
+	if files := unreferencedLocal(source, ex); len(files) > 0 {
+		out.Warnings = append(out.Warnings, unreferencedText(files))
 	}
 
 	if o.json {
@@ -159,71 +111,16 @@ func (r *Runner) show(p ocp.Paths, args []string) error {
 		return enc.Encode(out)
 	}
 	v := &showView{w: r.c, current: state.Machine, all: o.all}
-	if profile == "" {
-		v.overview(out)
-	} else {
-		v.detail(out.Profiles[0])
-	}
+	v.setup(out)
 	v.footnote()
 	_, err = io.WriteString(r.Out, v.sb.String())
 	return err
 }
 
-// parseShow accepts flags before or after the optional profile name.
-func parseShow(args []string, o *showOptions) (string, error) {
-	f := flag.NewFlagSet("show", flag.ContinueOnError)
-	f.SetOutput(io.Discard)
-	configureShow(f, o)
-	var positional []string
-	for {
-		if err := f.Parse(args); err != nil {
-			return "", commandUsageError("show", err)
-		}
-		if f.NArg() == 0 {
-			break
-		}
-		positional = append(positional, f.Arg(0))
-		args = f.Args()[1:]
-	}
-	if len(positional) > 1 {
-		return "", commandUsageError("show", errors.New("show accepts at most one profile"))
-	}
-	if len(positional) == 1 {
-		return positional[0], nil
-	}
-	return "", nil
-}
-
 // ---- building the display model -------------------------------------------
 
-func buildShowGlobal(doc *config.Document, source string) *showGlobal {
-	g := &showGlobal{}
-	attr := config.Attribution{Origin: config.OriginGlobal}
-	for _, s := range doc.Skills {
-		g.Skills = append(g.Skills, skillEntry(s, attr))
-	}
-	for _, plugin := range doc.Plugins {
-		g.Plugins = append(g.Plugins, pluginEntry(plugin, attr, source))
-	}
-	for _, plugin := range config.ConfigPluginNames(doc.Config) {
-		if e := pluginEntry(plugin, attr, source); !hasEntry(g.Plugins, e) {
-			g.Plugins = append(g.Plugins, e)
-		}
-	}
-	return g
-}
-
-func hasEntry(es []showEntry, e showEntry) bool {
-	for _, x := range es {
-		if x.Name == e.Name && x.Machine == e.Machine && x.Origin == e.Origin {
-			return true
-		}
-	}
-	return false
-}
-
-func buildShowProfile(v config.ProfileView, source string, active bool) showProfile {
-	sp := showProfile{Name: v.Profile.Name, Active: active, Extends: v.Extends, Hosts: v.Hosts}
+func buildShow(v config.Explanation, source string) showDoc {
+	sp := showDoc{Disabled: v.Setup.Disabled}
 	for _, s := range v.Skills {
 		sp.Skills = append(sp.Skills, skillEntry(s.Skill, s.Attribution))
 	}
@@ -256,14 +153,11 @@ func buildShowProfile(v config.ProfileView, source string, active bool) showProf
 	for _, in := range v.Instructions {
 		sp.Instructions = append(sp.Instructions, attributed(showEntry{Name: clean(in.Name)}, in.Attribution))
 	}
-	for _, f := range v.Files {
-		sp.Files = append(sp.Files, attributed(showEntry{Name: clean(f.Name)}, f.Attribution))
-	}
 	return sp
 }
 
 func attributed(e showEntry, a config.Attribution) showEntry {
-	e.Origin, e.Machine, e.Override = a.Origin, clean(a.Machine), a.Override
+	e.Machine, e.Override = clean(a.Machine), a.Override
 	return e
 }
 
@@ -375,31 +269,29 @@ func within(root, target string) bool {
 
 // ---- unreferenced local files ---------------------------------------------
 
-// unreferencedLocal lists local skills and plugins that no profile uses. Only
+// unreferencedLocal lists local skills and plugins that nothing uses. Only
 // things OCP can load are candidates: skill folders holding a SKILL.md, plugin
 // script files, and plugin folders holding a script or package.json. Support
 // files such as package.json or node_modules are never reported.
 func unreferencedLocal(source string, ex config.Explanation) []string {
 	skillsRoot := filepath.Join(source, "skills")
 	usedSkills, usedPlugins := map[string]bool{}, map[string]bool{}
-	for _, v := range ex.Profiles {
-		for _, s := range v.Skills {
-			if s.Skill.IsGit() {
-				continue
-			}
-			src := s.Skill.Source
-			if filepath.IsAbs(src) {
-				if rel, err := filepath.Rel(skillsRoot, src); err == nil && !strings.HasPrefix(rel, "..") {
-					usedSkills[filepath.ToSlash(rel)] = true
-				}
-				continue
-			}
-			usedSkills[path.Clean(strings.TrimPrefix(strings.TrimPrefix(src, "./"), "skills/"))] = true
+	for _, s := range ex.Skills {
+		if s.Skill.IsGit() {
+			continue
 		}
-		for _, p := range v.Plugins {
-			if top := localPluginTop(p.Plugin, source); top != "" {
-				usedPlugins[top] = true
+		src := s.Skill.Source
+		if filepath.IsAbs(src) {
+			if rel, err := filepath.Rel(skillsRoot, src); err == nil && !strings.HasPrefix(rel, "..") {
+				usedSkills[filepath.ToSlash(rel)] = true
 			}
+			continue
+		}
+		usedSkills[path.Clean(strings.TrimPrefix(strings.TrimPrefix(src, "./"), "skills/"))] = true
+	}
+	for _, p := range ex.Plugins {
+		if top := localPluginTop(p.Plugin, source); top != "" {
+			usedPlugins[top] = true
 		}
 	}
 
@@ -544,15 +436,9 @@ func (v *showView) style(code, text string) string {
 	return v.w.Style(code, text)
 }
 
-func (v *showView) title(s string) string { return v.style(color.ANSIBold, s) }
 func (v *showView) dim(s string) string   { return v.style(color.ANSIDim, s) }
-func (v *showView) tree(s string) string  { return v.style(color.ANSIDim, s) }
 func (v *showView) label(s string) string { return v.style(color.ANSIDim, s) }
 func (v *showView) mark() string          { return v.style(color.ANSIYellow, markOverride) }
-func (v *showView) markWithName(n string) string {
-	return n + v.mark()
-}
-
 func (v *showView) machine(name string) string {
 	if name == v.current {
 		return v.style(color.ANSIBoldMagenta, name)
@@ -560,35 +446,13 @@ func (v *showView) machine(name string) string {
 	return v.style(color.ANSIMagenta, name)
 }
 
-func (v *showView) hosts(hosts []string) string {
-	hs := make([]string, len(hosts))
-	for i, h := range hosts {
-		hs[i] = v.machine(h)
-	}
-	return strings.Join(hs, ", ")
-}
-
-// activeLabel marks the active profile. Plain output uses the word alone, so
-// "*" stays free for the override mark.
-func (v *showView) activeLabel() string {
-	if v.w.Styled() {
-		return v.style(color.ANSIBoldGreen, "● active")
-	}
-	return "active"
-}
-
-// origin renders the origin column: nothing for entries the profile declares,
-// the machine name for overlay entries, otherwise where it is inherited from.
+// origin renders the origin column: the machine of an overlay entry, nothing
+// for shared entries.
 func (v *showView) origin(e showEntry) string {
-	switch {
-	case e.Machine != "":
-		return v.machine(e.Machine)
-	case e.Origin == config.OriginGlobal:
-		return v.style(color.ANSICyan, e.Origin)
-	case strings.HasPrefix(e.Origin, "extends"):
-		return v.style(color.ANSIBlue, e.Origin)
+	if e.Machine == "" {
+		return ""
 	}
-	return ""
+	return v.machine(e.Machine)
 }
 
 func (v *showView) kindStyle(label string) string {
@@ -614,39 +478,6 @@ func (v *showView) rank(e showEntry) int {
 	return 2
 }
 
-func (v *showView) overview(d showDoc) {
-	v.line("%s", v.title("Global"))
-	if len(d.Global.Skills) > 0 {
-		v.line("%s  %s", v.label(pad("skills", 9)), v.fit(d.Global.Skills, v.w.Width()-11))
-	}
-	if len(d.Global.Plugins) > 0 {
-		v.line("%s  %s", v.label(pad("plugins", 9)), v.fit(d.Global.Plugins, v.w.Width()-11))
-	}
-	if len(d.Machines) > 0 {
-		ms := make([]string, len(d.Machines))
-		for i, m := range d.Machines {
-			ms[i] = v.machine(m)
-		}
-		v.line("%s  %s", v.label(pad("machines", 9)), strings.Join(ms, v.glyph(" · ", ", ")))
-	}
-	v.line("%s", v.tree(v.glyph("│", "|")))
-	var tops []showProfile
-	for _, p := range d.Profiles {
-		if p.Extends == "" {
-			tops = append(tops, p)
-		}
-	}
-	for i, p := range tops {
-		v.node(d.Profiles, p, "", i == len(tops)-1)
-	}
-	if len(d.Warnings) > 0 {
-		v.gap()
-		for _, w := range d.Warnings {
-			v.line("%s %s", v.style(color.ANSIYellow, "!"), w)
-		}
-	}
-}
-
 func unreferencedText(files []string) string {
 	noun := "files"
 	if len(files) == 1 {
@@ -660,137 +491,6 @@ func unreferencedText(files []string) string {
 	return fmt.Sprintf("%d unreferenced local %s: %s%s", len(files), noun, strings.Join(shown, ", "), extra)
 }
 
-// node draws a profile and, nested beneath it, the profiles that extend it.
-// Rows list only what the profile adds: anything already shown under Global or
-// on a parent is not repeated.
-func (v *showView) node(all []showProfile, p showProfile, prefix string, last bool) {
-	branch, cont := v.glyph("├── ", "|-- "), v.glyph("│   ", "|   ")
-	if last {
-		branch, cont = v.glyph("└── ", "`-- "), "    "
-	}
-	head := v.title(p.Name)
-	if p.Active {
-		head += " " + v.activeLabel()
-	}
-	if len(p.Hosts) > 0 {
-		head += " " + v.dim("(") + v.hosts(p.Hosts) + v.dim(" only)")
-	}
-	if p.Context != nil && p.Context.Tokens > 0 {
-		head += "  " + v.dim("~"+ocp.FormatTokens(p.Context.Tokens)+" tokens")
-	}
-	v.line("%s%s%s", prefix, v.tree(branch), head)
-
-	var kids []showProfile
-	for _, c := range all {
-		if c.Extends == p.Name {
-			kids = append(kids, c)
-		}
-	}
-	bar := " "
-	if len(kids) > 0 {
-		bar = v.glyph("│", "|")
-	}
-	pre := prefix + v.tree(cont) + v.tree(bar) + " "
-	row := func(label, value string) { v.line("%s%s %s", pre, v.label(pad(label, 9)), value) }
-	list := func(label string, es []showEntry) {
-		if own := ownEntries(es); len(own) > 0 {
-			row(label, v.fit(own, v.w.Width()-visibleLen(pre)-10))
-		}
-	}
-
-	if own := ownEntries(p.Models); len(own) > 0 {
-		value := own[0].Name
-		if own[0].Override {
-			v.sawOverride = true
-			value += " " + v.mark()
-		}
-		row("model", value)
-	}
-	list("skills", p.Skills)
-	list("plugins", p.Plugins)
-	list("files", p.Files)
-	if len(p.Disabled) > 0 {
-		row("disabled", v.dim(strings.Join(p.Disabled, "  ")))
-	}
-	for i, k := range kids {
-		if i == 0 {
-			v.line("%s%s", prefix+v.tree(cont), v.tree(bar))
-		}
-		v.node(all, k, prefix+v.tree(cont), i == len(kids)-1)
-	}
-	if !last {
-		v.line("%s%s", prefix, v.tree(v.glyph("│", "|")))
-	}
-}
-
-// ownEntries keeps entries the profile itself declares.
-func ownEntries(es []showEntry) []showEntry {
-	var out []showEntry
-	for _, e := range es {
-		if e.own() {
-			out = append(out, e)
-		}
-	}
-	return out
-}
-
-func (v *showView) nameList(es []showEntry) string {
-	parts := make([]string, len(es))
-	for i, e := range es {
-		parts[i] = e.Name
-		if e.Override {
-			v.sawOverride = true
-			parts[i] = v.markWithName(e.Name)
-		}
-	}
-	return strings.Join(parts, "  ")
-}
-
-// fit lists as many names as fit in avail columns, then "+ N others". It never
-// adds detail about the hidden ones and always shows at least one name.
-func (v *showView) fit(es []showEntry, avail int) string {
-	if len(es) == 0 {
-		return ""
-	}
-	width := func(i int) int {
-		n := utf8.RuneCountInString(es[i].Name)
-		if es[i].Override {
-			n += utf8.RuneCountInString(markOverride)
-		}
-		return n
-	}
-	used := func(n int) int {
-		w := 0
-		for i := 0; i < n; i++ {
-			w += width(i)
-			if i > 0 {
-				w += 2
-			}
-		}
-		return w
-	}
-	suffix := func(hidden int) string {
-		if hidden == 1 {
-			return " + 1 other"
-		}
-		return fmt.Sprintf(" + %d others", hidden)
-	}
-	shown := len(es)
-	if used(shown) > avail {
-		for shown = len(es) - 1; shown > 1; shown-- {
-			if used(shown)+len(suffix(len(es)-shown)) <= avail {
-				break
-			}
-		}
-	}
-	shown = max(shown, 1)
-	out := v.nameList(es[:shown])
-	if shown < len(es) {
-		out += v.style(color.ANSICyan, suffix(len(es)-shown))
-	}
-	return out
-}
-
 type tableRow struct {
 	name     string
 	count    bool
@@ -799,17 +499,13 @@ type tableRow struct {
 	override bool
 }
 
-func (v *showView) detail(p showProfile) {
-	head := v.title(p.Name)
-	if p.Active {
-		head += "  " + v.activeLabel()
-	}
-	v.line("%s", head)
-	if p.Extends != "" {
-		v.line("%s  %s", v.label(pad("extends", 8)), v.style(color.ANSIBlue, p.Extends))
-	}
-	if len(p.Hosts) > 0 {
-		v.line("%s  %s", v.label(pad("hosts", 8)), v.hosts(p.Hosts))
+func (v *showView) setup(p showDoc) {
+	if len(p.Machines) > 0 {
+		ms := make([]string, len(p.Machines))
+		for i, m := range p.Machines {
+			ms[i] = v.machine(m)
+		}
+		v.line("%s  %s", v.label(pad("machines", 8)), strings.Join(ms, v.glyph(" · ", ", ")))
 	}
 	models := append([]showEntry(nil), p.Models...)
 	sort.SliceStable(models, func(i, j int) bool { return v.rank(models[i]) < v.rank(models[j]) })
@@ -831,7 +527,6 @@ func (v *showView) detail(p showProfile) {
 	v.table("providers", p.Providers, false)
 	v.table("agents", p.Agents, false)
 	v.table("instructions", p.Instructions, false)
-	v.table("files", p.Files, false)
 	if len(p.Disabled) > 0 {
 		v.gap()
 		v.line("%s", v.style(color.ANSIBoldDim, "disabled"))
@@ -839,9 +534,15 @@ func (v *showView) detail(p showProfile) {
 			v.line("  %s", v.dim(name))
 		}
 	}
+	if len(p.Warnings) > 0 {
+		v.gap()
+		for _, w := range p.Warnings {
+			v.line("%s %s", v.style(color.ANSIYellow, "!"), w)
+		}
+	}
 }
 
-// groupSkills groups skills by source, origin and machine, largest group first.
+// groupSkills groups skills by source and machine, largest group first.
 func groupSkills(es []showEntry) []tableRow {
 	type group struct {
 		row tableRow
@@ -850,7 +551,7 @@ func groupSkills(es []showEntry) []tableRow {
 	var groups []*group
 	index := map[string]*group{}
 	for _, e := range es {
-		k := e.label() + "\x00" + e.Origin + "\x00" + e.Machine
+		k := e.label() + "\x00" + e.Machine
 		g := index[k]
 		if g == nil {
 			g = &group{row: tableRow{source: e.label(), entry: e}}
@@ -927,7 +628,7 @@ func (v *showView) table(kind string, es []showEntry, skills bool) {
 func (v *showView) footnote() {
 	var notes []string
 	if v.sawOverride {
-		notes = append(notes, markOverride+" overrides an inherited value")
+		notes = append(notes, markOverride+" overrides a shared value")
 	}
 	if v.sawCollapsed {
 		notes = append(notes, "--all lists every skill")
@@ -938,29 +639,22 @@ func (v *showView) footnote() {
 	}
 }
 
-// contextEstimates measures every profile that renders on this machine. It is
-// best effort: a configuration that does not resolve here shows no estimate.
-func contextEstimates(p ocp.Paths, source string, doc *config.Document, machine string) map[string]ocp.ContextEstimate {
-	out := map[string]ocp.ContextEstimate{}
-	profiles, err := doc.ResolveFromDirForMachine(source, machine)
-	if err != nil {
-		return out
-	}
+// contextEstimate measures what this machine loads. It is best effort: a
+// setup that cannot be measured has no estimate.
+func contextEstimate(p ocp.Paths, source string, doc *config.Document, machine string) *ocp.ContextEstimate {
+	setup := doc.Resolve(machine)
 	var provider ocp.SkillProvider
-	if gs, err := gitSkills(source); err == nil {
-		if cached, err := skills.Cached(source, p.Data, gs); err == nil {
-			provider = &memoProvider{inner: cached, dirs: map[string]memoDir{}}
-		}
+	if cached, err := skills.Cached(source, p.Data, setup.Skills); err == nil {
+		provider = cached
 	}
-	for _, profile := range profiles {
-		if est, err := ocp.EstimateContext(source, profile, machine, provider); err == nil {
-			out[profile.Name] = est
-		}
+	est, err := ocp.EstimateContext(source, setup, machine, provider)
+	if err != nil {
+		return nil
 	}
-	return out
+	return &est
 }
 
-// context prints what the profile loads before the first prompt.
+// context prints what the setup loads before the first prompt.
 func (v *showView) context(est *ocp.ContextEstimate) {
 	if est == nil || est.Tokens == 0 && est.OnDemand == 0 && est.MCPServers == 0 && len(est.Unmeasured) == 0 {
 		return
@@ -997,26 +691,4 @@ func (v *showView) context(est *ocp.ContextEstimate) {
 	if len(notes) > 0 {
 		v.line("  %s", v.dim(strings.Join(notes, v.glyph(" · ", ", "))))
 	}
-}
-
-type memoDir struct {
-	dir string
-	err error
-}
-
-// memoProvider resolves each Git skill once per command, since profiles
-// share skills and each lookup runs git.
-type memoProvider struct {
-	inner ocp.SkillProvider
-	dirs  map[string]memoDir
-}
-
-func (m *memoProvider) SkillDir(s config.Skill) (string, error) {
-	key := s.Source + "\x00" + s.Path + "\x00" + s.Ref
-	if d, ok := m.dirs[key]; ok {
-		return d.dir, d.err
-	}
-	dir, err := m.inner.SkillDir(s)
-	m.dirs[key] = memoDir{dir, err}
-	return dir, err
 }

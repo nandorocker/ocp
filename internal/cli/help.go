@@ -15,14 +15,13 @@ type command struct {
 }
 
 type setupOptions struct {
-	noAuto, force, migrate bool
-	repo, source, machine  string
+	noAuto, force         bool
+	repo, source, machine string
 }
 
 func configureSetup(f *flag.FlagSet, o *setupOptions) {
 	f.BoolVar(&o.noAuto, "no-auto-commit", false, "disable automatic commits")
 	f.BoolVar(&o.force, "force", false, "overwrite generated drift")
-	f.BoolVar(&o.migrate, "migrate-profiles", false, "move inline profiles into profiles/*.yaml")
 	f.StringVar(&o.repo, "repo", "", "repository URL for non-interactive mode")
 	f.StringVar(&o.source, "source", "", "source directory for non-interactive mode")
 	f.StringVar(&o.machine, "machine", "", "machine name (defaults to hostname)")
@@ -47,27 +46,21 @@ func configureImport(f *flag.FlagSet, o *importOptions, source string) {
 func commands() []command {
 	return []command{
 		{"setup", "setup [options]", "Initialize OCP from a local source or repository.", "Set up OCP.", []string{"ocp setup", "ocp setup --source ./ocp-config"}, func(f *flag.FlagSet) { configureSetup(f, &setupOptions{}) }},
-		{"sync", "sync [options]", "Synchronize configuration and apply profiles.", "Sync the configured source repository and render profiles.", []string{"ocp sync", "ocp sync --force"}, func(f *flag.FlagSet) { configureForce(f, &forceOptions{}, "overwrite generated drift") }},
+		{"sync", "sync [options]", "Synchronize configuration and apply it.", "Sync the configured source repository and apply the setup.", []string{"ocp sync", "ocp sync --force"}, func(f *flag.FlagSet) { configureForce(f, &forceOptions{}, "overwrite generated drift") }},
 		{"apply", "apply [options]", "Refresh selected harness configurations.", "Apply the source without synchronizing it. Explicit incompatible targets fail; default incompatible targets are skipped unchanged.", []string{"ocp apply", "ocp apply --harness claude", "ocp apply --preview"}, func(f *flag.FlagSet) {
 			configureHarness(f, &harnessOptions{})
 			configureForce(f, &forceOptions{}, "overwrite generated OpenCode drift")
 			f.Bool("recover", false, "resume an interrupted native update; requires --harness")
 		}},
-		{"use", "use <profile> [options]", "Select a profile for compatible harnesses.", "Set the active profile independently for selected harnesses.", []string{"ocp use default", "ocp use openai --harness codex"}, func(f *flag.FlagSet) {
-			configureHarness(f, &harnessOptions{})
-			configureForce(f, &forceOptions{}, "overwrite generated OpenCode drift")
-		}},
-		{"run", "run <profile> [opencode arguments...]", "Run OpenCode with a profile.", "Run OpenCode with the selected profile without changing the active profile.", []string{"ocp run default --prompt hello"}, nil},
-		{"list", "list", "List rendered profiles.", "List rendered profiles and mark the active profile.", []string{"ocp list"}, nil},
-		{"status", "status [--json]", "Show OCP status.", "Show the configured source, this machine, and the active profile of each harness.", []string{"ocp status", "ocp status --json"}, func(f *flag.FlagSet) {
+		{"status", "status [--json]", "Show OCP status.", "Show the configured source, this machine, and which harnesses run the setup.", []string{"ocp status", "ocp status --json"}, func(f *flag.FlagSet) {
 			var asJSON bool
 			configureStatus(f, &asJSON)
 		}},
-		{"show", "show [options] [profile]", "Show what profiles carry.", "Show the whole configuration: what applies to every profile and what each profile adds, with where each entry comes from, including every machine.", []string{"ocp show", "ocp show router", "ocp show apple --all", "ocp show --json"}, func(f *flag.FlagSet) { configureShow(f, &showOptions{}) }},
+		{"show", "show [options]", "Show what the setup carries.", "Show the whole configuration: what every machine shares and what each machine adds or replaces.", []string{"ocp show", "ocp show --all", "ocp show --json"}, func(f *flag.FlagSet) { configureShow(f, &showOptions{}) }},
 		{"version", "version", "Show the OCP version.", "Print the version embedded when OCP was built.", []string{"ocp version", "ocp --version"}, nil},
 		{"adopt", "adopt [--json] [--write <dir>]", "Find setup outside OCP.", "List the instructions, skills and MCP servers Claude Code, Codex and OpenCode hold outside OCP, compared with each other and with the source. --write creates a new source from them.", []string{"ocp adopt", "ocp adopt --json", "ocp adopt --write ~/.config/ocp"}, func(f *flag.FlagSet) { configureAdopt(f, &adoptOptions{}) }},
 		{"import", "import [options] [path]", "Import an OpenCode configuration.", "Import an OpenCode configuration into an OCP source.", []string{"ocp import ~/.config/opencode", "ocp import --source ./ocp-config"}, func(f *flag.FlagSet) { configureImport(f, &importOptions{}, "") }},
-		{"upgrade", "upgrade [options] [skill <name>]", "Advance Git skills that follow a branch.", "Move Git skills that follow a branch to its latest commit, update ocp.lock and re-render profiles. Skills pinned to a tag or commit are never advanced.", []string{"ocp upgrade", "ocp upgrade --preview", "ocp upgrade skill frontend-design"}, func(f *flag.FlagSet) { configureUpgrade(f, &upgradeOptions{}) }},
+		{"upgrade", "upgrade [options] [skill <name>]", "Advance Git skills that follow a branch.", "Move Git skills that follow a branch to its latest commit, update ocp.lock and apply the setup. Skills pinned to a tag or commit are never advanced.", []string{"ocp upgrade", "ocp upgrade --preview", "ocp upgrade skill frontend-design"}, func(f *flag.FlagSet) { configureUpgrade(f, &upgradeOptions{}) }},
 		{"reset", "reset [options]", "Detach OCP and restore owned configuration.", "Restore OCP-owned files and settings. Native ownership conflicts are never forced.", []string{"ocp reset", "ocp reset --harness claude"}, func(f *flag.FlagSet) {
 			configureHarness(f, &harnessOptions{})
 			configureForce(f, &forceOptions{}, "replace user-owned OpenCode config")
@@ -85,7 +78,7 @@ func commandByName(name string) *command {
 }
 
 func (r *Runner) help() {
-	fmt.Fprint(r.Out, `OCP manages reproducible profiles for OpenCode, Claude Code, and Codex.
+	fmt.Fprint(r.Out, `OCP manages one setup for OpenCode, Claude Code, and Codex.
 
 Usage: ocp [global options] <command> [arguments]
 
@@ -133,6 +126,10 @@ func (r *Runner) commandHelp(c *command) {
 }
 
 func unknownCommand(name string) error {
+	switch name {
+	case "use", "run", "list":
+		return usageError(fmt.Errorf("%q was removed together with profiles: every harness gets the setup in ocp.yaml. `ocp apply` installs it and `ocp show` lists it", name))
+	}
 	message := fmt.Sprintf("unknown command %q", name)
 	if suggestion := commandSuggestion(name); suggestion != "" {
 		message += fmt.Sprintf(". Did you mean %q?", suggestion)

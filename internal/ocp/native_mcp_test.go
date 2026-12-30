@@ -97,16 +97,16 @@ func TestCodexMCPServerTranslation(t *testing.T) {
 	}
 }
 
-func TestPrepareNativeProfileMCPAndHarnessBlocks(t *testing.T) {
+func TestPrepareNativeMCPAndHarnessBlocks(t *testing.T) {
 	withHelper(t, "/opt/ocp", nil)
 	withFakeClaude(t)
-	p := config.Profile{
+	p := config.Setup{
 		Config: map[string]any{"model": map[string]any{"opencode": "zai/glm", "claude": "glm-5", "codex": "glm-5"}, "providers": map[string]any{"zai": map[string]any{}},
 			"mcp": map[string]any{"servers": map[string]any{"pw": map[string]any{"type": "local", "command": []any{"npx", "pw"}}}}},
 		Claude: map[string]any{"env": map[string]any{"ANTHROPIC_BASE_URL": "https://api.z.ai/api/anthropic"}, "apiKeyHelper": "{ocp} secret print '{file:~/.zai}'"},
 		Codex:  map[string]any{"model_provider": "zai", "model_providers": map[string]any{"zai": map[string]any{"base_url": "https://p.test/v1", "env_key": "ZAI_KEY"}}},
 	}
-	claude, err := PrepareNativeProfile(t.TempDir(), p, "claude", "", nil)
+	claude, err := PrepareNative(t.TempDir(), p, "claude", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +116,7 @@ func TestPrepareNativeProfileMCPAndHarnessBlocks(t *testing.T) {
 	if _, has := claude.Settings["mcp_servers"]; has || !nativeEqual(claude.MCP, map[string]any{"pw": map[string]any{"type": "stdio", "command": "npx", "args": []any{"pw"}}}) {
 		t.Fatalf("claude MCP handling = %v / %v", claude.Settings, claude.MCP)
 	}
-	codex, err := PrepareNativeProfile(t.TempDir(), p, "codex", "", nil)
+	codex, err := PrepareNative(t.TempDir(), p, "codex", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +127,7 @@ func TestPrepareNativeProfileMCPAndHarnessBlocks(t *testing.T) {
 		t.Fatalf("codex warnings = %v", codex.Warnings)
 	}
 	p.Codex = map[string]any{"model": "other"}
-	if _, err := PrepareNativeProfile(t.TempDir(), p, "codex", "", nil); err == nil || !strings.Contains(err.Error(), "conflicts") {
+	if _, err := PrepareNative(t.TempDir(), p, "codex", "", nil); err == nil || !strings.Contains(err.Error(), "conflicts") {
 		t.Fatalf("collision error = %v", err)
 	}
 }
@@ -137,11 +137,11 @@ func TestNativeInstallAdoptsIdenticalEntriesAndRefusesOthers(t *testing.T) {
 	configPath := nativeTestPath(t, p, "codex", "config")
 	hand := "# mine\n[mcp_servers.shared]\nurl = \"https://shared.test\"\n\n[mcp_servers.other]\ncommand = \"x\"\n"
 	nativeTestWrite(t, configPath, []byte(hand))
-	rendered := NativeProfile{Settings: map[string]any{"mcp_servers": map[string]any{
+	rendered := NativeSetup{Settings: map[string]any{"mcp_servers": map[string]any{
 		"shared": map[string]any{"url": "https://shared.test"},
 		"new":    map[string]any{"command": "npx"},
 	}}}
-	plan, err := PlanNativeInstall(p, "codex", "default", rendered)
+	plan, err := PlanNativeInstall(p, "codex", rendered)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +157,7 @@ func TestNativeInstallAdoptsIdenticalEntriesAndRefusesOthers(t *testing.T) {
 		t.Fatalf("reset left:\n%s", got)
 	}
 	rendered.Settings["mcp_servers"].(map[string]any)["other"] = map[string]any{"command": "y"}
-	if _, err := PlanNativeInstall(p, "codex", "default", rendered); err == nil || !strings.Contains(err.Error(), "not owned by OCP") {
+	if _, err := PlanNativeInstall(p, "codex", rendered); err == nil || !strings.Contains(err.Error(), "not owned by OCP") {
 		t.Fatalf("conflict = %v", err)
 	}
 }
@@ -166,8 +166,8 @@ func TestNativeClaudeEnvCreatedThenRemoved(t *testing.T) {
 	p := nativeTestPaths(t)
 	configPath := nativeTestPath(t, p, "claude", "config")
 	nativeTestWrite(t, configPath, []byte(`{"theme":"dark"}`))
-	rendered := NativeProfile{Settings: map[string]any{"env": map[string]any{"ANTHROPIC_BASE_URL": "https://z.test"}}}
-	plan, err := PlanNativeInstall(p, "claude", "default", rendered)
+	rendered := NativeSetup{Settings: map[string]any{"env": map[string]any{"ANTHROPIC_BASE_URL": "https://z.test"}}}
+	plan, err := PlanNativeInstall(p, "claude", rendered)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,9 +204,9 @@ func TestExpandSubstitutions(t *testing.T) {
 	}
 }
 
-func applyNative(t *testing.T, p Paths, harness string, rendered NativeProfile) {
+func applyNative(t *testing.T, p Paths, harness string, rendered NativeSetup) {
 	t.Helper()
-	plan, err := PlanNativeInstall(p, harness, "default", rendered)
+	plan, err := PlanNativeInstall(p, harness, rendered)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,9 +221,9 @@ func TestNativeAdoptedEntryCanBeUpdatedAndResetRestoresHandWritten(t *testing.T)
 	hand := "[mcp_servers.shared]\nurl = \"https://shared.test\"\n"
 	nativeTestWrite(t, configPath, []byte(hand))
 	server := map[string]any{"url": "https://shared.test"}
-	applyNative(t, p, "codex", NativeProfile{Settings: map[string]any{"mcp_servers": map[string]any{"shared": server}}})
+	applyNative(t, p, "codex", NativeSetup{Settings: map[string]any{"mcp_servers": map[string]any{"shared": server}}})
 	updated := map[string]any{"url": "https://shared.test", "env_http_headers": map[string]any{"X": "X_KEY"}}
-	applyNative(t, p, "codex", NativeProfile{Settings: map[string]any{"mcp_servers": map[string]any{"shared": updated}}})
+	applyNative(t, p, "codex", NativeSetup{Settings: map[string]any{"mcp_servers": map[string]any{"shared": updated}}})
 	settings, _ := nativeSettings(nativeTestRead(t, configPath), "codex")
 	if !nativeEqual(settings["mcp_servers"], map[string]any{"shared": updated}) {
 		t.Fatalf("adopted entry not updated: %v", settings)
@@ -243,7 +243,7 @@ func TestNativeResetRemovesCollectionsAndFilesOCPCreated(t *testing.T) {
 			if harness == "codex" {
 				settings = map[string]any{"mcp_servers": map[string]any{"a": map[string]any{"command": "x"}, "b": map[string]any{"command": "y"}}}
 			}
-			applyNative(t, p, harness, NativeProfile{Settings: settings})
+			applyNative(t, p, harness, NativeSetup{Settings: settings})
 			nativeTestReset(t, p, harness)
 			nativeTestAbsent(t, configPath)
 		})
@@ -293,7 +293,7 @@ func TestNativeVersionOneStateStillResets(t *testing.T) {
 	p := nativeTestPaths(t)
 	configPath := nativeTestPath(t, p, "codex", "config")
 	nativeTestWrite(t, configPath, []byte("model = \"original\"\n"))
-	applyNative(t, p, "codex", NativeProfile{Settings: map[string]any{"model": "managed"}})
+	applyNative(t, p, "codex", NativeSetup{Settings: map[string]any{"model": "managed"}})
 	statePath := nativeStatePath(p, "codex")
 	b := nativeTestRead(t, statePath)
 	nativeTestWrite(t, statePath, bytes.Replace(b, []byte(fmt.Sprintf(`"Version": %d`, nativeStateVersion)), []byte(`"Version": 1`), 1))

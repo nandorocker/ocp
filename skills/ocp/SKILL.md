@@ -13,7 +13,7 @@ OCP renders one source (a folder with `ocp.yaml`) into OpenCode, Claude Code and
 ocp status --json
 ```
 
-- `config_file` is the file to edit. `machine` is this machine's name. `harnesses` lists the targets, and `active` shows each harness's profile.
+- `config_file` is the file to edit. `machine` is this machine's name. `harnesses` lists the targets, and `installed` those that have the setup.
 - If the command is missing or says "OCP is not set up", there is no source. Edit the harness directly and mention that OCP could manage it.
 - Never edit generated files:
   - `~/.config/opencode` is a link to a rendered release.
@@ -23,22 +23,23 @@ ocp status --json
 ## 2. See what applies now
 
 ```sh
-ocp show --json          # every profile, with where each entry comes from
-ocp show <profile>       # one profile, readable, with its context cost
+ocp show --json          # everything, with the machine each entry is limited to
+ocp show                 # the same, readable, with its context cost
 ```
 
 ## 3. Put the change in the right place
 
 | The change should apply to | Edit |
 |---|---|
-| every profile, every machine | root `ocp.yaml` |
-| one profile | `profiles/<name>/profile.yaml` (or `profiles/<name>.yaml`) |
-| one machine only | a `machines: { <machine>: {...} }` overlay, at the root or in a profile |
-| profiles that exist on some machines only | `hosts: [<machine>]` on the profile |
+| every machine | the top level of `ocp.yaml` |
+| one machine only | `machines: { <machine>: {...} }` in `ocp.yaml` |
+| one harness only | see Models and Providers below; other entries reach every harness |
 
 A machine overlay only takes effect on that machine. Applying it anywhere else changes nothing; `ocp show` lists it with its machine name, which confirms the change.
 
-The root file, profiles and machine overlays all accept `config`, `claude`, `codex`, `instructions`, `skills`, `plugins` and `agents`. A profile also takes `extends: <parent>`. Unknown keys are errors.
+The top level and machine overlays both accept `config`, `claude`, `codex`, `instructions`, `skills`, `plugins`, `agents` and `disabled` (names of skills or plugins to switch off). Unknown keys are errors.
+
+Older sources had profiles (`profiles/`, `extends`, `hosts`). OCP now refuses them. Move what is still used into `ocp.yaml` as the table shows. Ask the user before dropping a profile's content.
 
 **Skills.** These are listed by name. Folder names do not enable anything.
 
@@ -115,5 +116,5 @@ ocp sync                 # also commit, pull and push when the source is a Git r
 
 - If `apply` reports that generated files have drifted, someone edited a rendered file. Move that edit into the source first. Only then run `ocp apply --force`, which overwrites the drifted files.
 - If it says a setting or table "was edited outside OCP" or "is not owned by OCP", a harness file conflicts with what OCP owns. `ocp apply --preview` lists every conflict at once, without changing anything. Explain them to the user. There is no force option for them.
-- To see whether a profile has grown too large, check its context estimate with `ocp show <profile>`. Add a large skill set to one profile rather than to the root.
+- `ocp show` estimates how much context the setup loads before the first prompt. Check it before adding a large skill set, and limit such a set to the machine that needs it.
 - Do not run `ocp reset` unless the user asks for it. It detaches OCP from every harness.

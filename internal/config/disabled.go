@@ -47,9 +47,9 @@ func configPluginName(item any) (string, bool) {
 }
 
 // applyDisabled removes skills and plugins named in p.Disabled, from the
-// profile's lists and from OpenCode's config.plugin(s), and records names
+// setup's lists and from OpenCode's config.plugin(s), and records names
 // that matched nothing.
-func applyDisabled(p *Profile) {
+func applyDisabled(p *Setup) {
 	if len(p.Disabled) == 0 {
 		return
 	}

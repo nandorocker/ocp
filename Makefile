@@ -49,7 +49,7 @@ release:
 	@cat "$(DIST)/checksums.txt"
 
 # preview runs the live CLI output preview (see tools/preview/README.md).
-# Optional: make preview SCENARIOS="overview router"
+# Optional: make preview SCENARIOS="setup notices"
 preview:
 	@tools/preview/watch.sh $(SCENARIOS)
 

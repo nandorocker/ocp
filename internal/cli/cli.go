@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 
@@ -22,11 +21,6 @@ import (
 	"github.com/nando/ocp/internal/repository"
 	"github.com/nando/ocp/internal/skills"
 )
-
-// ExitError preserves a child process's exit status for the command entry point.
-type ExitError struct{ Code int }
-
-func (e *ExitError) Error() string { return fmt.Sprintf("child exited with status %d", e.Code) }
 
 // UsageError reports invalid command-line syntax with the conventional exit code 2.
 type UsageError struct {
@@ -60,21 +54,16 @@ func commandUsageError(command string, err error) error {
 
 type installResult struct {
 	Source   string
-	Profiles []string
-	Active   string
 	Warnings []string
-	Fallback ocp.FallbackResult
 }
 
-// Runner dependencies are injectable so command behavior can be tested without a real home or OpenCode.
+// Runner dependencies are injectable so command behavior can be tested without a real home.
 type Runner struct {
 	In       io.Reader
 	Out, Err io.Writer
-	OpenCode string
 	Version  string
 	Paths    func() (ocp.Paths, error)
 	Getwd    func() (string, error)
-	Exec     func(string, []string, []string) error
 	// ExecReplace replaces the process (ocp secret exec); tests inject it.
 	ExecReplace func(command, env []string) error
 	c           *color.Writer
@@ -93,9 +82,6 @@ func (r *Runner) defaults() {
 	if r.c == nil {
 		r.c = color.New(r.Out, r.Err)
 	}
-	if r.OpenCode == "" {
-		r.OpenCode = "opencode"
-	}
 	if r.Version == "" {
 		r.Version = "dev"
 	}
@@ -104,13 +90,6 @@ func (r *Runner) defaults() {
 	}
 	if r.Getwd == nil {
 		r.Getwd = os.Getwd
-	}
-	if r.Exec == nil {
-		r.Exec = func(name string, args, env []string) error {
-			c := exec.Command(name, args...)
-			c.Stdin, c.Stdout, c.Stderr, c.Env = r.In, r.Out, r.Err, env
-			return c.Run()
-		}
 	}
 }
 
@@ -178,12 +157,6 @@ func (r *Runner) Run(args []string) error {
 		return r.apply(p, args[1:])
 	case "sync":
 		return r.sync(p, args[1:])
-	case "use":
-		return r.use(p, args[1:])
-	case "run":
-		return r.run(p, args[1:])
-	case "list":
-		return r.list(p, args[1:])
 	case "status":
 		return r.status(p, args[1:])
 	case "show":
@@ -284,38 +257,9 @@ func (r *Runner) setup(p ocp.Paths, args []string) error {
 		return err
 	}
 	if state != nil {
-		if !options.migrate {
-			return errors.New("OCP is already set up; use apply, sync, or reset first")
-		}
-		if options.source != "" || options.repo != "" {
-			return errors.New("setup --migrate-profiles uses the configured source; do not pass --source or --repo")
-		}
-		changed, err := config.MigrateProfiles(state.Source)
-		if err != nil {
-			return fmt.Errorf("migrate profiles: %w", err)
-		}
-		if _, err := r.install(p, state.Source, state.AutoCommit, false, options.force, false, state.Machine); err != nil {
-			return err
-		}
-		if changed {
-			r.c.Success("Migrated inline profiles into " + filepath.Join(state.Source, "profiles"))
-		} else {
-			r.c.Muted("No inline profiles to migrate")
-		}
-		return nil
+		return errors.New("OCP is already set up; use apply, sync, or reset first")
 	}
-	if options.migrate {
-		if options.source == "" {
-			return errors.New("setup --migrate-profiles requires --source before initial setup")
-		}
-		if options.repo != "" {
-			return errors.New("setup --migrate-profiles cannot be combined with --repo")
-		}
-		if _, err := config.MigrateProfiles(options.source); err != nil {
-			return fmt.Errorf("migrate profiles: %w", err)
-		}
-	}
-	hasFlags := options.migrate || options.repo != "" || !r.tty() || options.source != ""
+	hasFlags := options.repo != "" || !r.tty() || options.source != ""
 	if hasFlags {
 		source := options.source
 		if source == "" && options.repo != "" {
@@ -337,7 +281,7 @@ func (r *Runner) setup(p ocp.Paths, args []string) error {
 	autoCommit := true
 	r.clearSection(r.Out)
 	fmt.Fprintln(r.Out)
-	fmt.Fprintln(r.Out, "Welcome to OCP — a declarative configuration manager for OpenCode.")
+	fmt.Fprintln(r.Out, "Welcome to OCP — one configuration for your coding agents.")
 	fmt.Fprintln(r.Out)
 	r.checkGitAvailable()
 	hasOPM := importer.HasOPMProfiles()
@@ -346,7 +290,6 @@ func (r *Runner) setup(p ocp.Paths, args []string) error {
 	if e != nil {
 		return e
 	}
-	activeProfile := ""
 	machine, e := r.promptMachineName(options.machine)
 	if e != nil {
 		return e
@@ -373,17 +316,8 @@ func (r *Runner) setup(p ocp.Paths, args []string) error {
 	if e != nil {
 		return e
 	}
-	profiles, e := profileNames(source)
-	if e != nil {
-		return e
-	}
 	r.clearSection(r.Out)
-	if selected, selErr := r.selectAllFirstOnly(p, profiles); selErr == nil && selected != "" {
-		activeProfile = selected
-	} else if selErr != nil && !strings.Contains(selErr.Error(), "EOF") {
-		return selErr
-	}
-	e = r.setupRun(p, source, sourceExplicit, repoVar, repoExplicit, autoCommit, options.force, activeProfile, machine)
+	e = r.setupRun(p, source, sourceExplicit, repoVar, repoExplicit, autoCommit, options.force, machine)
 	if e != nil {
 		return e
 	}
@@ -418,7 +352,7 @@ func (r *Runner) setupNew(p ocp.Paths, source *string, sourceExplicit *bool, rep
 		}
 	}
 	*force = true
-	return r.setupRun(p, *source, *sourceExplicit, *repo, *repoExplicit, *autoCommit, *force, "", machine)
+	return r.setupRun(p, *source, *sourceExplicit, *repo, *repoExplicit, *autoCommit, *force, machine)
 }
 
 func (r *Runner) setupImportOpenCode(p ocp.Paths, source *string, sourceExplicit *bool, autoCommit *bool, force *bool, machine string) error {
@@ -431,7 +365,7 @@ func (r *Runner) setupImportOpenCode(p ocp.Paths, source *string, sourceExplicit
 		fmt.Fprintln(r.Out, "Skipping import.")
 		*source = p.OCPSrc
 		*sourceExplicit = true
-		return r.setupRun(p, *source, *sourceExplicit, "", false, *autoCommit, true, "", machine)
+		return r.setupRun(p, *source, *sourceExplicit, "", false, *autoCommit, true, machine)
 	}
 	*source = p.OCPSrc
 	*sourceExplicit = true
@@ -439,7 +373,7 @@ func (r *Runner) setupImportOpenCode(p ocp.Paths, source *string, sourceExplicit
 		return fmt.Errorf("import: %w", e)
 	}
 	fmt.Fprintln(r.Out, "Imported OpenCode configuration.")
-	return r.setupRun(p, *source, *sourceExplicit, "", false, *autoCommit, true, "", machine)
+	return r.setupRun(p, *source, *sourceExplicit, "", false, *autoCommit, true, machine)
 }
 
 func (r *Runner) setupExistingRepo(p ocp.Paths, source *string, sourceExplicit *bool, repo *string, repoExplicit *bool, autoCommit *bool, force *bool, machine string) error {
@@ -472,10 +406,10 @@ func (r *Runner) setupExistingRepo(p ocp.Paths, source *string, sourceExplicit *
 	}
 	*source = p.OCPSrc
 	*sourceExplicit = true
-	return r.setupRun(p, *source, *sourceExplicit, *repo, *repoExplicit, true, *force, "", machine)
+	return r.setupRun(p, *source, *sourceExplicit, *repo, *repoExplicit, true, *force, machine)
 }
 
-func (r *Runner) setupRun(p ocp.Paths, source string, sourceExplicit bool, repo string, repoExplicit bool, autoCommit bool, force bool, activeProfile string, machine string) error {
+func (r *Runner) setupRun(p ocp.Paths, source string, sourceExplicit bool, repo string, repoExplicit bool, autoCommit bool, force bool, machine string) error {
 	if sourceExplicit && !filepath.IsAbs(source) {
 		var err error
 		source, err = canonical(source)
@@ -533,26 +467,13 @@ func (r *Runner) setupRun(p ocp.Paths, source string, sourceExplicit bool, repo 
 	} else if e != nil {
 		return e
 	}
-	doc, e := config.Load(file)
-	if e != nil {
-		return e
-	}
-	wanted := ""
-	if doc.Harnesses != nil {
-		wanted = activeProfile
-	}
-	res, e := r.installSelected(p, source, autoCommit, true, force, true, machine, wanted)
+	res, e := r.install(p, source, autoCommit, true, force, true, machine)
 	if e != nil {
 		return e
 	}
 	if res != nil {
 		for _, w := range res.Warnings {
 			r.c.Warning(w)
-		}
-	}
-	if activeProfile != "" && doc.Harnesses == nil {
-		if e := ocp.Activate(p, activeProfile); e != nil {
-			return e
 		}
 	}
 	return nil
@@ -563,7 +484,7 @@ func (r *Runner) setupNonInteractive(p ocp.Paths, source string, repo string, no
 	if !filepath.IsAbs(source) {
 		source = filepath.Clean(source)
 	}
-	e := r.setupRun(p, source, true, repo, repo != "", auto, force, "", machine)
+	e := r.setupRun(p, source, true, repo, repo != "", auto, force, machine)
 	if e != nil {
 		return e
 	}
@@ -571,51 +492,28 @@ func (r *Runner) setupNonInteractive(p ocp.Paths, source string, repo string, no
 	return nil
 }
 
+// gitSkills lists the shared Git skills. Disabled skills are not rendered but
+// stay locked and upgradeable.
 func gitSkills(source string) ([]config.Skill, error) {
 	d, e := config.Load(filepath.Join(source, config.FileName))
 	if e != nil {
 		return nil, e
 	}
-	ps, e := d.ResolveFromDir(source)
-	if e != nil {
-		return nil, e
-	}
+	setup := d.Resolve("")
 	seen := map[string]bool{}
 	var out []config.Skill
-	for _, p := range ps {
-		// Disabled skills are not rendered but stay locked and upgradeable.
-		for _, s := range append(append([]config.Skill(nil), p.Skills...), p.DisabledSkills...) {
-			if s.IsGit() {
-				k := s.Source + "\x00" + s.Path + "\x00" + s.Ref
-				if !seen[k] {
-					seen[k] = true
-					out = append(out, s)
-				}
+	for _, s := range append(append([]config.Skill(nil), setup.Skills...), setup.DisabledSkills...) {
+		if s.IsGit() {
+			k := s.Source + "\x00" + s.Path + "\x00" + s.Ref
+			if !seen[k] {
+				seen[k] = true
+				out = append(out, s)
 			}
 		}
 	}
 	return out, nil
 }
-func profileNames(source string) ([]string, error) {
-	d, e := config.Load(filepath.Join(source, config.FileName))
-	if e != nil {
-		return nil, e
-	}
-	ps, e := d.ResolveFromDir(source)
-	if e != nil {
-		return nil, e
-	}
-	out := make([]string, len(ps))
-	for i, p := range ps {
-		out[i] = p.Name
-	}
-	return out, nil
-}
 func (r *Runner) install(p ocp.Paths, source string, auto, bootstrap, force, takeover bool, machine string) (*installResult, error) {
-	return r.installSelected(p, source, auto, bootstrap, force, takeover, machine, "")
-}
-
-func (r *Runner) installSelected(p ocp.Paths, source string, auto, bootstrap, force, takeover bool, machine, wanted string) (*installResult, error) {
 	source, e := canonical(source)
 	if e != nil {
 		return nil, fmt.Errorf("canonical source: %w", e)
@@ -636,7 +534,7 @@ func (r *Runner) installSelected(p ocp.Paths, source string, auto, bootstrap, fo
 		if e := nativeEnvironment(doc.EnabledHarnesses()); e != nil {
 			return nil, e
 		}
-		if e := r.refreshHarnesses(p, state, doc, harnessOptions{force: force}, wanted, bootstrap); e != nil {
+		if e := r.refreshHarnesses(p, state, doc, harnessOptions{force: force}, bootstrap); e != nil {
 			return nil, e
 		}
 		// OpenCode takeover persists its preservation record itself.
@@ -648,12 +546,7 @@ func (r *Runner) installSelected(p ocp.Paths, source string, auto, bootstrap, fo
 		if e := ocp.SaveState(p, *state); e != nil {
 			return nil, e
 		}
-		names, e := profileNames(source)
-		if e != nil {
-			return nil, e
-		}
-		active, _ := ocp.ActiveProfile(p)
-		return &installResult{Source: source, Profiles: names, Active: active}, nil
+		return &installResult{Source: source}, nil
 	}
 	gs, e := gitSkills(source)
 	if e != nil {
@@ -668,28 +561,15 @@ func (r *Runner) installSelected(p ocp.Paths, source string, auto, bootstrap, fo
 		return nil, e
 	}
 	skills.PruneCache(source, p.Data)
-	active := ""
 	if takeover {
-		names := result.Profiles
-		active = names[0]
-		for _, n := range names {
-			if n == "default" {
-				active = n
-				break
-			}
-		}
-		if e := ocp.TakeOver(p, active, ocp.State{Source: source, AutoCommit: auto, Machine: machine}); e != nil {
+		if e := ocp.TakeOver(p, ocp.State{Source: source, AutoCommit: auto, Machine: machine}); e != nil {
 			return nil, e
 		}
-	} else {
-		active, _ = ocp.ActiveProfile(p)
 	}
-	rf := result.Fallback
-	res := &installResult{Source: source, Profiles: result.Profiles, Active: active, Warnings: result.Warnings, Fallback: rf}
-	return res, nil
+	return &installResult{Source: source, Warnings: result.Warnings}, nil
 }
 func (r *Runner) apply(p ocp.Paths, args []string) error {
-	options, _, e := parseHarness("apply", args, false)
+	options, e := parseHarness("apply", args)
 	if e != nil {
 		return e
 	}
@@ -710,14 +590,14 @@ func (r *Runner) apply(p ocp.Paths, args []string) error {
 		return e
 	}
 	if multiHarness(doc, options) {
-		return r.refreshHarnesses(p, s, doc, options, "", true)
+		return r.refreshHarnesses(p, s, doc, options, true)
 	}
 	res, e := r.install(p, s.Source, s.AutoCommit, true, options.force, false, s.Machine)
 	if d := new(ocp.DriftError); errors.As(e, &d) && !options.force {
 		return r.confirmDrift(p, s, d, "apply")
 	}
 	if res != nil {
-		fmt.Fprintf(r.Out, "Applied profile: %s\n", res.Active)
+		fmt.Fprintln(r.Out, "Applied to opencode")
 		for _, w := range res.Warnings {
 			r.c.Warning(w)
 		}
@@ -732,7 +612,7 @@ func (r *Runner) confirmDrift(p ocp.Paths, s *ocp.State, d *ocp.DriftError, comm
 	if r.confirm() {
 		res, e := r.install(p, s.Source, s.AutoCommit, true, true, false, s.Machine)
 		if res != nil && e == nil {
-			fmt.Fprintf(r.Out, "Applied profile: %s\n", res.Active)
+			fmt.Fprintln(r.Out, "Applied to opencode")
 			for _, w := range res.Warnings {
 				r.c.Warning(w)
 			}
@@ -791,7 +671,7 @@ func (r *Runner) sync(p ocp.Paths, args []string) error {
 		return e
 	}
 	if doc.Harnesses != nil {
-		return r.refreshHarnesses(p, s, doc, harnessOptions{force: options.force}, "", false)
+		return r.refreshHarnesses(p, s, doc, harnessOptions{force: options.force}, false)
 	}
 	result, e := ocp.Render(ocp.RenderOptions{Paths: p, Source: source, Force: options.force, SkillProvider: provider, Machine: s.Machine})
 	if d := new(ocp.DriftError); errors.As(e, &d) && !options.force {
@@ -801,15 +681,9 @@ func (r *Runner) sync(p ocp.Paths, args []string) error {
 		return e
 	}
 	skills.PruneCache(source, p.Data)
-	r.c.Printf("Profiles: %s", strings.Join(result.Profiles, ", "))
+	fmt.Fprintln(r.Out, "Applied to opencode")
 	for _, w := range result.Warnings {
 		r.c.Warning(w)
-	}
-	if result.Fallback.FellBack {
-		r.c.Important("Fell back to profile: " + result.Fallback.Active)
-	}
-	if result.Fallback.NoActive {
-		r.c.Muted("No active profile")
 	}
 	return nil
 }
@@ -838,171 +712,6 @@ func (r *Runner) reportRepository(res repository.Result) {
 	}
 	r.c.Printf("Repository: %s", strings.Join(actions, ", "))
 }
-func (r *Runner) use(p ocp.Paths, args []string) error {
-	options, profile, e := parseHarness("use", args, true)
-	if e != nil {
-		return e
-	}
-	rel, e := lock(p)
-	if e != nil {
-		return e
-	}
-	defer rel()
-	s, e := sourceState(p)
-	if e != nil {
-		return e
-	}
-	doc, e := sourceDocument(s)
-	if e != nil {
-		return e
-	}
-	if multiHarness(doc, options) {
-		return r.refreshHarnesses(p, s, doc, options, profile, true)
-	}
-	if e := ocp.Activate(p, profile); e != nil {
-		return e
-	}
-	r.c.Success("Active profile: " + profile)
-	return nil
-}
-func (r *Runner) run(p ocp.Paths, args []string) error {
-	if len(args) < 1 {
-		return commandUsageError("run", errors.New("run requires a profile"))
-	}
-	if _, e := sourceState(p); e != nil {
-		return e
-	}
-	dir, e := ocp.ConfigPath(p, args[0])
-	if e != nil {
-		return e
-	}
-	abs, e := filepath.Abs(dir)
-	if e != nil {
-		return e
-	}
-	env := setEnv(os.Environ(), "XDG_CONFIG_HOME", ocp.OneOffConfigHome(p))
-	env = setEnv(env, "OPENCODE_CONFIG_DIR", abs)
-	if e = r.Exec(r.OpenCode, args[1:], env); e != nil {
-		var x *exec.ExitError
-		if errors.As(e, &x) {
-			return &ExitError{Code: x.ExitCode()}
-		}
-		var coded interface{ ExitCode() int }
-		if errors.As(e, &coded) {
-			return &ExitError{Code: coded.ExitCode()}
-		}
-		return fmt.Errorf("run %s: %w", r.OpenCode, e)
-	}
-	return nil
-}
-
-func setEnv(env []string, key, value string) []string {
-	prefix := key + "="
-	out := make([]string, 0, len(env)+1)
-	for _, entry := range env {
-		if !strings.HasPrefix(entry, prefix) {
-			out = append(out, entry)
-		}
-	}
-	return append(out, prefix+value)
-}
-func generated(p ocp.Paths) ([]string, error) {
-	target, e := filepath.EvalSymlinks(p.Current)
-	if errors.Is(e, os.ErrNotExist) {
-		return nil, nil
-	}
-	if e != nil {
-		return nil, e
-	}
-	es, e := os.ReadDir(target)
-	if e != nil {
-		return nil, e
-	}
-	var out []string
-	for _, x := range es {
-		if x.IsDir() {
-			out = append(out, x.Name())
-		}
-	}
-	sort.Strings(out)
-	return out, nil
-}
-func (r *Runner) list(p ocp.Paths, args []string) error {
-	if e := parse("list", args, func(*flag.FlagSet) {}); e != nil {
-		return e
-	}
-	if s, e := sourceState(p); e == nil {
-		if doc, e := sourceDocument(s); e != nil {
-			return e
-		} else if doc.Harnesses != nil {
-			profiles, e := doc.ResolveFromDirForMachine(s.Source, s.Machine)
-			if e != nil {
-				return e
-			}
-			estimates := contextEstimates(p, s.Source, doc, s.Machine)
-			for _, profile := range profiles {
-				fmt.Fprintln(r.Out, profile.Name+r.tokenSuffix(estimates, profile.Name))
-				for _, h := range doc.EnabledHarnesses() {
-					var reason error
-					if h == "opencode" {
-						reason = ocp.ValidateOpenCodeProfile(s.Source, profile)
-					} else {
-						withoutSkills := profile
-						withoutSkills.Skills = nil
-						_, reason = ocp.PrepareNativeProfile(s.Source, withoutSkills, h, s.Machine, nil)
-					}
-					if reason != nil {
-						fmt.Fprintf(r.Out, "  %s: unavailable — %v\n", h, reason)
-						continue
-					}
-					active := ""
-					if h == "opencode" {
-						active, e = ocp.ActiveProfile(p)
-					} else {
-						active, e = ocp.NativeActiveProfile(p, h)
-					}
-					if e != nil {
-						return e
-					}
-					mark := "available"
-					if active == profile.Name {
-						mark = "active"
-					}
-					fmt.Fprintf(r.Out, "  %s: %s\n", h, mark)
-				}
-			}
-			return nil
-		}
-	}
-	names, e := generated(p)
-	if e != nil {
-		return e
-	}
-	active, _ := ocp.ActiveProfile(p)
-	estimates := map[string]ocp.ContextEstimate{}
-	if s, e := sourceState(p); e == nil {
-		if doc, e := sourceDocument(s); e == nil {
-			estimates = contextEstimates(p, s.Source, doc, s.Machine)
-		}
-	}
-	for _, n := range names {
-		mark := " "
-		if n == active {
-			mark = "*"
-		}
-		fmt.Fprintf(r.Out, "%s %s%s\n", mark, n, r.tokenSuffix(estimates, n))
-	}
-	return nil
-}
-
-// tokenSuffix is the context estimate shown after a profile name in lists.
-func (r *Runner) tokenSuffix(estimates map[string]ocp.ContextEstimate, name string) string {
-	est, ok := estimates[name]
-	if !ok || est.Tokens == 0 {
-		return ""
-	}
-	return "  " + r.c.Style(color.ANSIDim, "~"+ocp.FormatTokens(est.Tokens)+" tokens")
-}
 func (r *Runner) status(p ocp.Paths, args []string) error {
 	var asJSON bool
 	if e := parse("status", args, func(f *flag.FlagSet) { configureStatus(f, &asJSON) }); e != nil {
@@ -1024,14 +733,6 @@ func (r *Runner) status(p ocp.Paths, args []string) error {
 	if e != nil {
 		return e
 	}
-	names, e := generated(p)
-	if e != nil {
-		return e
-	}
-	active, _ := ocp.ActiveProfile(p)
-	if active == "" {
-		active = "none"
-	}
 	line := func(label, value string) {
 		fmt.Fprintf(r.Out, "%s %s\n", r.c.Style(color.ANSIDim, label+":"), value)
 	}
@@ -1044,23 +745,15 @@ func (r *Runner) status(p ocp.Paths, args []string) error {
 	if s.Machine != "" {
 		line("Machine", r.c.Style(color.ANSIMagenta, s.Machine))
 	}
-	if active == "none" {
-		line("Active profile", r.c.Style(color.ANSIDim, "none"))
+	if ocp.OpenCodeInstalled(p) {
+		line("opencode", r.c.Style(color.ANSIGreen, "installed"))
 	} else {
-		line("Active profile", r.c.Style(color.ANSIGreen, active))
+		line("opencode", r.c.Style(color.ANSIDim, "not installed"))
 	}
-	styled := make([]string, len(names))
-	for i, name := range names {
-		styled[i] = name
-		if name == active {
-			styled[i] = r.c.Style(color.ANSIGreen, name)
-		}
-	}
-	line("Generated profiles", strings.Join(styled, ", "))
 	return r.nativeSelections(p)
 }
 func (r *Runner) reset(p ocp.Paths, args []string) error {
-	options, _, e := parseHarness("reset", args, false)
+	options, e := parseHarness("reset", args)
 	if e != nil {
 		return e
 	}
@@ -1095,11 +788,11 @@ func (r *Runner) reset(p ocp.Paths, args []string) error {
 	// Detaching OpenCode must not orphan remaining native ownership records.
 	keepState := false
 	for _, h := range []string{"claude", "codex"} {
-		name, e := ocp.NativeActiveProfile(p, h)
+		installed, e := ocp.NativeInstalled(p, h)
 		if e != nil {
 			return e
 		}
-		keepState = keepState || name != ""
+		keepState = keepState || installed
 	}
 	source, e := ocp.Reset(p, options.force)
 	if e != nil && strings.Contains(e.Error(), "user-owned") && !options.force && r.tty() {
@@ -1269,134 +962,22 @@ func (r *Runner) setupImportOPM(p ocp.Paths, source *string, autoCommit *bool, f
 	if len(profiles) == 0 {
 		r.c.Muted("No OPM profiles found.")
 		*source = p.OCPSrc
-		return r.setupRun(p, *source, true, "", false, *autoCommit, true, "", machine)
+		return r.setupRun(p, *source, true, "", false, *autoCommit, true, machine)
 	}
-	selected, err := r.selectProfiles(profiles, "Choose profiles to import:")
+	selected, err := r.selectSingle(profiles, "Choose an OPM profile to import:")
 	if err != nil {
 		return err
 	}
-	if len(selected) == 0 {
-		r.c.Muted("Skipping OPM import.")
-		*source = p.OCPSrc
-		return r.setupRun(p, *source, true, "", false, *autoCommit, true, "", machine)
-	}
-	for _, name := range selected {
-		r.c.Success("Imported OPM profile: " + name)
-	}
 	*source = p.OCPSrc
-	if len(selected) == 1 {
-		inputPath := filepath.Join(opmDir, selected[0])
-		if e := importer.Import(inputPath, *source, true); e != nil {
-			return fmt.Errorf("import OPM profile %q: %w", selected[0], e)
-		}
-	} else {
-		var pdata []*importer.ImportProfileData
-		for _, name := range selected {
-			inputPath := filepath.Join(opmDir, name)
-			d, e := importer.ReadProfileData(inputPath)
-			if e != nil {
-				return fmt.Errorf("read OPM profile %q: %w", name, e)
-			}
-			pdata = append(pdata, d)
-		}
-		if e := importer.MergeProfiles(pdata, *source, true); e != nil {
-			return fmt.Errorf("merge OPM profiles: %w", e)
-		}
+	if selected == "" {
+		r.c.Muted("Skipping OPM import.")
+		return r.setupRun(p, *source, true, "", false, *autoCommit, true, machine)
 	}
-	return r.setupRun(p, *source, true, "", false, *autoCommit, true, "", machine)
-}
-
-func selectedMarker(idx int, sel map[int]bool, writer *color.Writer) string {
-	if sel[idx] {
-		return writer.Style(color.ANSIGreen, "[x]")
+	if e := importer.Import(filepath.Join(opmDir, selected), *source, true); e != nil {
+		return fmt.Errorf("import OPM profile %q: %w", selected, e)
 	}
-	return "[ ]"
-}
-
-func (r *Runner) selectProfiles(profiles []string, title string) ([]string, error) {
-	sel := make(map[int]bool)
-	reader := bufio.NewReader(r.In)
-
-	for {
-		r.clearSection(r.Out)
-
-		fmt.Fprintln(r.Out, title)
-		fmt.Fprintln(r.Out)
-		for i, p := range profiles {
-			fmt.Fprintf(r.Out, "  %d) %-25s%s\n", i+1, p, selectedMarker(i, sel, r.c))
-		}
-		fmt.Fprintln(r.Out)
-		fmt.Fprint(r.Out, "Toggle: [number] + Enter • Select all: [a] + Enter • Continue: Enter")
-		fmt.Print("> ")
-
-		line, e := reader.ReadString('\n')
-		if e != nil {
-			return nil, e
-		}
-		tokens := strings.Fields(strings.TrimSpace(line))
-
-		if len(tokens) == 0 {
-			result := make([]string, 0, len(sel))
-			for i, p := range profiles {
-				if sel[i] {
-					result = append(result, p)
-				}
-			}
-			return result, nil
-		}
-
-		hasAll := false
-		for _, tok := range tokens {
-			if strings.ToLower(tok) == "a" {
-				hasAll = true
-				continue
-			}
-			var n int
-			if _, err := fmt.Sscanf(tok, "%d", &n); err != nil || n < 1 || n > len(profiles) {
-				fmt.Fprintf(r.Err, "Invalid input: %q\n", strings.TrimSpace(line))
-				continue
-			}
-			if sel[n-1] {
-				delete(sel, n-1)
-			} else {
-				sel[n-1] = true
-			}
-		}
-		if hasAll {
-			allSelected := true
-			for i := range profiles {
-				if !sel[i] {
-					allSelected = false
-					break
-				}
-			}
-			if allSelected {
-				sel = make(map[int]bool)
-			} else {
-				for i := range profiles {
-					sel[i] = true
-				}
-			}
-		}
-	}
-}
-
-// selectAllFirstOnly presents a numbered list and returns the first selected profile.
-func (r *Runner) selectAllFirstOnly(p ocp.Paths, profiles []string) (string, error) {
-	if len(profiles) == 0 {
-		return "", nil
-	}
-	if len(profiles) == 1 {
-		return profiles[0], nil
-	}
-	name, err := r.selectSingle(profiles, "Select active profile:")
-	if err != nil {
-		return "", err
-	}
-	if name == "" {
-		return profiles[0], nil
-	}
-	return name, nil
+	r.c.Success("Imported OPM profile: " + selected)
+	return r.setupRun(p, *source, true, "", false, *autoCommit, true, machine)
 }
 
 // selectSingle presents a numbered list where pressing a number selects and confirms.

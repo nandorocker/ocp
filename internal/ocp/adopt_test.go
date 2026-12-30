@@ -76,9 +76,8 @@ func TestWriteAdoptionCreatesALoadableSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	profiles, err := doc.ResolveFromDir(dir)
-	if err != nil || len(profiles) != 1 || len(profiles[0].Skills) != 2 {
-		t.Fatalf("profiles = %+v, %v", profiles, err)
+	if setup := doc.Resolve(""); len(setup.Skills) != 2 {
+		t.Fatalf("setup = %+v", setup)
 	}
 	b, _ := os.ReadFile(filepath.Join(dir, config.FileName))
 	if strings.Contains(string(b), "abcdefghijklmnopqrstuvwxyz") || !strings.Contains(string(b), "{env:FIGMA_AUTHORIZATION}") {
@@ -159,8 +158,8 @@ func TestAdoptedFileUpdatedThenResetRestoresOriginal(t *testing.T) {
 	if err := os.Chmod(skill, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	applyNative(t, p, "claude", NativeProfile{Files: map[string][]byte{"skills/hand/SKILL.md": []byte("mine")}})
-	applyNative(t, p, "claude", NativeProfile{Files: map[string][]byte{"skills/hand/SKILL.md": []byte("newer")}})
+	applyNative(t, p, "claude", NativeSetup{Files: map[string][]byte{"skills/hand/SKILL.md": []byte("mine")}})
+	applyNative(t, p, "claude", NativeSetup{Files: map[string][]byte{"skills/hand/SKILL.md": []byte("newer")}})
 	if got := string(nativeTestRead(t, skill)); got != "newer" {
 		t.Fatalf("update = %q", got)
 	}

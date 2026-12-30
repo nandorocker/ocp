@@ -35,26 +35,26 @@ Packages (all `internal/`):
 | Package | Responsibility |
 |---------|----------------|
 | `cli`   | CLI command dispatch, interactive prompts, TTY UX |
-| `config`| YAML parse of `ocp.yaml`, profile inheritance & merge |
-| `ocp`   | State management, profile rendering, drift detection, OpenCode activation |
+| `config`| YAML parse of `ocp.yaml`, machine overlays & merge |
+| `ocp`   | State management, rendering for each harness, drift detection, OpenCode activation |
 | `repository` | Git sync (commit/fetch/merge/push) against upstream |
 | `skills` | Lockfile (`ocp.lock`) management and Git-backed skill checkout/cache |
 | `importer` | Best-effort import from OpenCode and OPM configurations |
 | `color` | Semantic terminal coloring wrapper |
 
-CLI uses stdlib `flag` — not cobra/spf13. Command surface is flat: `setup, sync, apply, use, run, list, status, show, import, upgrade, reset`.
+CLI uses stdlib `flag` — not cobra/spf13. Command surface is flat: `setup, sync, apply, status, show, adopt, import, upgrade, reset, secret, version`.
 
 ## Conventions
 
-- **Inject for testability.** `Runner` fields `In`, `Out`, `Err`, `Paths`, `Getwd`, `Exec` default to real implementations but are swappable. Write tests by injecting fake values and using `t.TempDir()`. See `cli_test.go:testPaths()` and `runner()` helpers.
+- **Inject for testability.** `Runner` fields `In`, `Out`, `Err`, `Paths`, `Getwd` default to real implementations but are swappable. Write tests by injecting fake values and using `t.TempDir()`. See `cli_test.go:testPaths()` and `runner()` helpers.
 - **Tests use `bytes.Buffer`** for stdout/stderr assertions, never real TTY I/O (except when the TTY check itself is being tested).
-- **Strict YAML keys.** `config.mapping()` rejects unknown keys at any level. If adding schema fields, register them in every `mapping()` call that accepts them (see `parseDocument`, `profiles`, `agents`, `skill` mappings).
-- **Profile resolution walks DAG.** Inheritance cycles produce error messages like "profile inheritance cycle at …". Adding new composition fields requires updates to `mergeComposition`, `cloneAgents`, `cloneMap`, `cloneValue`, and `cloneProfileSpec`.
+- **Strict YAML keys.** `config.mapping()` rejects unknown keys at any level. If adding schema fields, register them in every `mapping()` call that accepts them (see `parseDocument` and the machine, agent and skill mappings).
+- **One setup, no profiles.** `Document.Resolve(machine)` merges the shared setup with one machine overlay. A new composition field needs updates in `mergeComposition` and the clone helpers, and in `explain.go`. Releases keep the setup in a folder named `default` (`setupDir`) so installations made with profiles move over in place.
 - **Git isolation.** All git commands set `GIT_TERMINAL_PROMPT=0`, `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`. Never assume system/user git config exists during sync or skill checkout.
-- **Atomic writes everywhere.** All state files use temp-file-then-rename (`atomicFile`, `writeLock`). Generated profiles render into a temp dir, then rename to an immutable timestamped release and update a symlink atomically via temp-symlink-rename.
+- **Atomic writes everywhere.** All state files use temp-file-then-rename (`atomicFile`, `writeLock`). Generated setups render into a temp dir, then rename to an immutable timestamped release and update a symlink atomically via temp-symlink-rename.
 - **File permissions.** Private data gets `0o600` (state, lock, generated content). Directories get `0o700`.
 - **Advisory lock.** `syscalls.Flock` on `~/.config/.opencode.ocp.lock` prevents concurrent OCP operations. Every command that modifies state calls `AcquireLock`.
-- **Drift tracking.** Each rendered profile contains `.ocp-manifest.json` with SHA-256 hashes. `ocp.Render()` compares current files against the manifest before applying.
+- **Drift tracking.** Each rendered setup contains `.ocp-manifest.json` with SHA-256 hashes. `ocp.Render()` compares current files against the manifest before applying.
 - **Source safety.** Path walking validates no symlinks escape the source tree (`sourcePathSafe`, `within`). Skill sources cannot reference outside the canonical directory.
 - **XDG paths.** Default locations derive from `HOME` + `XDG_CONFIG_HOME`/`XDG_DATA_HOME`/`XDG_STATE_HOME`. Override via env vars or by constructing custom `ocp.Paths` in tests.
 - **`upgrade` only moves Git skills that follow a branch.** Skills with no `@ref` or a branch ref advance; tag and full-commit refs are pinned. It re-renders, and restores `ocp.lock` if rendering fails. Plugins are out of scope (PRD §15).

@@ -10,7 +10,7 @@ import (
 func TestStatusJSON(t *testing.T) {
 	p := testPaths(t)
 	source := filepath.Join(t.TempDir(), "source")
-	write(t, filepath.Join(source, "ocp.yaml"), "version: 1\nprofiles:\n  default: {}\n  deep: {}\n")
+	write(t, filepath.Join(source, "ocp.yaml"), "version: 1\n")
 	var out bytes.Buffer
 	r := runner(p, &out)
 	if err := r.Run([]string{"setup", "--source", source, "--machine", "windy"}); err != nil {
@@ -25,7 +25,7 @@ func TestStatusJSON(t *testing.T) {
 		t.Fatalf("%v: %s", err, out.String())
 	}
 	abs, _ := canonical(source)
-	if got.Source != abs || got.ConfigFile != filepath.Join(abs, "ocp.yaml") || got.Machine != "windy" || got.Active["opencode"] != "default" || len(got.Profiles) != 2 || got.Harnesses[0] != "opencode" {
+	if got.Source != abs || got.ConfigFile != filepath.Join(abs, "ocp.yaml") || got.Machine != "windy" || len(got.Installed) != 1 || got.Installed[0] != "opencode" || got.Harnesses[0] != "opencode" {
 		t.Fatalf("status = %+v", got)
 	}
 	// A broken source is reported, not fatal.

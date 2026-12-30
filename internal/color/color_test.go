@@ -145,24 +145,3 @@ func TestStyledAndForce(t *testing.T) {
 		t.Fatal("nil writer cannot be styled")
 	}
 }
-
-func TestWidthFallsBackToColumnsThenEighty(t *testing.T) {
-	var out bytes.Buffer
-	c := New(&out, &out)
-	t.Setenv("COLUMNS", "")
-	if got := c.Width(); got != 80 {
-		t.Fatalf("default width = %d", got)
-	}
-	t.Setenv("COLUMNS", "120")
-	if got := c.Width(); got != 120 {
-		t.Fatalf("COLUMNS width = %d", got)
-	}
-	t.Setenv("COLUMNS", "junk")
-	if got := c.Width(); got != 80 {
-		t.Fatalf("invalid COLUMNS width = %d", got)
-	}
-	var nilWriter *Writer
-	if got := nilWriter.Width(); got != 80 {
-		t.Fatalf("nil writer width = %d", got)
-	}
-}

@@ -103,7 +103,7 @@ func (r *Runner) upgrade(p ocp.Paths, args []string) error {
 		}
 		return fmt.Errorf("upgrade: %w; ocp.lock was not changed", err)
 	}
-	fmt.Fprintf(r.Out, "Applied profile: %s\n", res.Active)
+	r.c.Success("Applied")
 	for _, w := range res.Warnings {
 		r.c.Warning(w)
 	}
