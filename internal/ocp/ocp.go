@@ -165,7 +165,7 @@ func Render(o RenderOptions) (RenderResult, error) {
 	if err != nil {
 		return RenderResult{}, err
 	}
-	setup := doc.Resolve(o.Machine)
+	setup := doc.Resolve(o.Machine).For("opencode")
 	if err := os.MkdirAll(o.Paths.Releases, 0o700); err != nil {
 		return RenderResult{}, err
 	}

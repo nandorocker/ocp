@@ -28,6 +28,7 @@ type Document struct {
 	Claude       map[string]any            `yaml:"claude,omitempty"`
 	Codex        map[string]any            `yaml:"codex,omitempty"`
 	Disabled     []string                  `yaml:"disabled,omitempty"`
+	only         map[string]Only
 }
 
 // MachineOverlay holds per-machine overrides applied on top of the shared
@@ -41,6 +42,7 @@ type MachineOverlay struct {
 	Claude       map[string]any   `yaml:"claude,omitempty"`
 	Codex        map[string]any   `yaml:"codex,omitempty"`
 	Disabled     []string         `yaml:"disabled,omitempty"`
+	only         map[string]Only
 }
 
 // Skill identifies a local or Git-backed skill source. Ref is optional. Path
@@ -98,6 +100,8 @@ type Setup struct {
 	// DisabledSkills are the skills Disabled removed. They are not rendered
 	// but stay locked, validated and upgradeable.
 	DisabledSkills []Skill
+	// only holds the entries' limits until For has applied them.
+	only map[string]Only
 }
 
 // Load parses and validates an OCP document from path.
@@ -158,7 +162,18 @@ func rejectProfileFiles(dir string) error {
 
 // Resolve returns the setup for a machine: the shared setup with that
 // machine's overlay on top. An empty machine gets the shared setup alone.
+// Entries limited to other machines are left out; Setup.For then narrows it to
+// one harness.
 func (doc *Document) Resolve(machine string) Setup {
+	return doc.merged(machine).forMachine(machine)
+}
+
+// Shared returns the shared setup with every entry in it, including those
+// limited to some machines or harnesses. It describes the source and is not
+// meant for rendering.
+func (doc *Document) Shared() Setup { return doc.merged("") }
+
+func (doc *Document) merged(machine string) Setup {
 	merged := compositionFromDocument(doc)
 	if overlay, ok := doc.Machines[machine]; ok && machine != "" {
 		merged = mergeComposition(merged, compositionFromOverlay(overlay))
@@ -178,13 +193,14 @@ type composition struct {
 	claude       map[string]any
 	codex        map[string]any
 	disabled     []string
+	only         map[string]Only
 }
 
 func compositionFromDocument(d *Document) composition {
-	return composition{d.Config, d.Instructions, d.Skills, d.Plugins, d.Agents, d.Claude, d.Codex, d.Disabled}
+	return composition{d.Config, d.Instructions, d.Skills, d.Plugins, d.Agents, d.Claude, d.Codex, d.Disabled, d.only}
 }
 func compositionFromOverlay(o MachineOverlay) composition {
-	return composition{o.Config, o.Instructions, o.Skills, o.Plugins, o.Agents, o.Claude, o.Codex, o.Disabled}
+	return composition{o.Config, o.Instructions, o.Skills, o.Plugins, o.Agents, o.Claude, o.Codex, o.Disabled, o.only}
 }
 func resolved(c composition) Setup {
 	return Setup{
@@ -196,6 +212,7 @@ func resolved(c composition) Setup {
 		Claude:       cloneMap(c.claude),
 		Codex:        cloneMap(c.codex),
 		Disabled:     append([]string(nil), c.disabled...),
+		only:         c.only,
 	}
 }
 
@@ -209,6 +226,7 @@ func mergeComposition(base, child composition) composition {
 		claude:       mergeMap(base.claude, child.claude),
 		codex:        mergeMap(base.codex, child.codex),
 		disabled:     appendUnique(base.disabled, child.disabled),
+		only:         mergeOnly(base, child),
 	}
 }
 
@@ -222,6 +240,7 @@ func cloneMachineOverlay(o MachineOverlay) MachineOverlay {
 		Claude:       cloneMap(o.Claude),
 		Codex:        cloneMap(o.Codex),
 		Disabled:     append([]string(nil), o.Disabled...),
+		only:         o.only,
 	}
 }
 
@@ -425,7 +444,7 @@ func parseDocument(node *yaml.Node) (*Document, error) {
 	if values["hosts"] != nil {
 		return nil, errors.New("hosts: was removed together with profiles; put what only some machines need under machines:")
 	}
-	doc := &Document{}
+	doc := &Document{only: map[string]Only{}}
 	if doc.Harnesses, err = harnesses(values["harnesses"]); err != nil {
 		return nil, err
 	}
@@ -446,16 +465,16 @@ func parseDocument(node *yaml.Node) (*Document, error) {
 	if doc.Disabled, err = stringsList(values["disabled"], "disabled"); err != nil {
 		return nil, err
 	}
-	if doc.Instructions, err = stringsList(values["instructions"], "instructions"); err != nil {
+	if doc.Instructions, err = limitedList(values["instructions"], "instructions", "file", instructionKey, doc.only); err != nil {
 		return nil, err
 	}
-	if doc.Skills, err = skills(values["skills"]); err != nil {
+	if doc.Skills, err = skills(values["skills"], doc.only); err != nil {
 		return nil, err
 	}
-	if doc.Plugins, err = stringsList(values["plugins"], "plugins"); err != nil {
+	if doc.Plugins, err = limitedList(values["plugins"], "plugins", "plugin", pluginKey, doc.only); err != nil {
 		return nil, err
 	}
-	if doc.Agents, err = agents(values["agents"]); err != nil {
+	if doc.Agents, err = agents(values["agents"], doc.only); err != nil {
 		return nil, err
 	}
 	return doc, nil
@@ -481,7 +500,7 @@ func parseMachines(node *yaml.Node, label string) (map[string]MachineOverlay, er
 		if err != nil {
 			return nil, err
 		}
-		var overlay MachineOverlay
+		overlay := MachineOverlay{only: map[string]Only{}}
 		if overlay.Config, err = nativeMap(values["config"], overlayLabel+" config"); err != nil {
 			return nil, err
 		}
@@ -491,16 +510,19 @@ func parseMachines(node *yaml.Node, label string) (map[string]MachineOverlay, er
 		if overlay.Disabled, err = stringsList(values["disabled"], overlayLabel+" disabled"); err != nil {
 			return nil, err
 		}
-		if overlay.Instructions, err = stringsList(values["instructions"], overlayLabel+" instructions"); err != nil {
+		if overlay.Instructions, err = limitedList(values["instructions"], overlayLabel+" instructions", "file", instructionKey, overlay.only); err != nil {
 			return nil, err
 		}
-		if overlay.Skills, err = skills(values["skills"]); err != nil {
+		if overlay.Skills, err = skills(values["skills"], overlay.only); err != nil {
 			return nil, err
 		}
-		if overlay.Plugins, err = stringsList(values["plugins"], overlayLabel+" plugins"); err != nil {
+		if overlay.Plugins, err = limitedList(values["plugins"], overlayLabel+" plugins", "plugin", pluginKey, overlay.only); err != nil {
 			return nil, err
 		}
-		if overlay.Agents, err = agents(values["agents"]); err != nil {
+		if overlay.Agents, err = agents(values["agents"], overlay.only); err != nil {
+			return nil, err
+		}
+		if err := rejectMachineLimit(overlay, overlayLabel); err != nil {
 			return nil, err
 		}
 		out[name] = overlay
@@ -508,7 +530,7 @@ func parseMachines(node *yaml.Node, label string) (map[string]MachineOverlay, er
 	return out, nil
 }
 
-func agents(node *yaml.Node) (map[string]Agent, error) {
+func agents(node *yaml.Node, only map[string]Only) (map[string]Agent, error) {
 	if node == nil {
 		return nil, nil
 	}
@@ -521,9 +543,16 @@ func agents(node *yaml.Node) (map[string]Agent, error) {
 		if err := validName("agent", name); err != nil {
 			return nil, err
 		}
-		values, err := mapping(node.Content[i+1], "agent "+name, "file", "config", "model")
+		values, err := mapping(node.Content[i+1], "agent "+name, "file", "config", "model", "only")
 		if err != nil {
 			return nil, err
+		}
+		if v := values["only"]; v != nil {
+			limit, err := parseOnly(v)
+			if err != nil {
+				return nil, fmt.Errorf("agent %q: %w", name, err)
+			}
+			only[agentKey(name)] = limit
 		}
 		var agent Agent
 		if v := values["file"]; v != nil {
@@ -557,7 +586,7 @@ func agents(node *yaml.Node) (map[string]Agent, error) {
 	return out, nil
 }
 
-func skills(node *yaml.Node) ([]Skill, error) {
+func skills(node *yaml.Node, only map[string]Only) ([]Skill, error) {
 	if node == nil {
 		return nil, nil
 	}
@@ -565,6 +594,14 @@ func skills(node *yaml.Node) ([]Skill, error) {
 		return nil, fmt.Errorf("skills must be a list")
 	}
 	out := make([]Skill, 0, len(node.Content))
+	seen := map[string]bool{}
+	add := func(skill Skill, limit Only) error {
+		if err := addOnly(only, seen, skillKey(skill), limit); err != nil {
+			return fmt.Errorf("skill %q %w", skill.Name(), err)
+		}
+		out = append(out, skill)
+		return nil
+	}
 	for _, item := range node.Content {
 		switch item.Kind {
 		case yaml.ScalarNode:
@@ -575,11 +612,33 @@ func skills(node *yaml.Node) ([]Skill, error) {
 			if err != nil {
 				return nil, err
 			}
-			out = append(out, skill)
+			if err := add(skill, Only{}); err != nil {
+				return nil, err
+			}
 		case yaml.MappingNode:
-			values, err := mapping(item, "skill", "git", "path", "ref")
+			values, err := mapping(item, "skill", "skill", "git", "path", "ref", "only")
 			if err != nil {
 				return nil, err
+			}
+			var limit Only
+			if v := values["only"]; v != nil {
+				if limit, err = parseOnly(v); err != nil {
+					return nil, fmt.Errorf("skill: %w", err)
+				}
+			}
+			// skill: takes the same text as a plain entry.
+			if v := values["skill"]; v != nil {
+				if v.Tag != "!!str" || values["git"] != nil || values["path"] != nil || values["ref"] != nil {
+					return nil, fmt.Errorf("skill: takes the same text as a plain entry and cannot be combined with git:, path: or ref:")
+				}
+				skill, err := parseSkillScalar(v.Value)
+				if err != nil {
+					return nil, err
+				}
+				if err := add(skill, limit); err != nil {
+					return nil, err
+				}
+				continue
 			}
 			git := values["git"]
 			if git == nil || git.Tag != "!!str" || git.Value == "" {
@@ -610,7 +669,9 @@ func skills(node *yaml.Node) ([]Skill, error) {
 			if skill.Path != "" && !skill.IsGit() {
 				return nil, fmt.Errorf("skill path requires a Git source")
 			}
-			out = append(out, skill)
+			if err := add(skill, limit); err != nil {
+				return nil, err
+			}
 		default:
 			return nil, fmt.Errorf("skill must be a string or mapping")
 		}
@@ -752,7 +813,11 @@ func nativeMap(node *yaml.Node, label string) (map[string]any, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", label, err)
 	}
-	return value.(map[string]any), nil
+	cfg := value.(map[string]any)
+	if err := validateConfigOnly(cfg, label); err != nil {
+		return nil, err
+	}
+	return cfg, nil
 }
 
 func nativeValue(node *yaml.Node) (any, error) {

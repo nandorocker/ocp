@@ -365,3 +365,50 @@ func TestHarnessNativeCollisionPreflightAvoidsOtherTargetWrites(t *testing.T) {
 		})
 	}
 }
+
+func TestHarnessOnlyInstallsWhereAnEntryBelongs(t *testing.T) {
+	p, source, r, out := harnessFixture(t, false)
+	write(t, filepath.Join(source, "ocp.yaml"), `version: 1
+harnesses: [opencode, claude, codex]
+instructions:
+  - guide.md
+  - {file: claude-only.md, only: {harness: claude}}
+skills:
+  - {skill: check, only: {harness: codex}}
+agents:
+  review: {file: agents/review.md, only: {machine: elsewhere}}
+config:
+  mcp:
+    servers:
+      tools: {type: local, command: [tools], only: {harness: [opencode, codex]}}
+`)
+	write(t, filepath.Join(source, "claude-only.md"), "For Claude alone.\n")
+	harnessRun(t, r, "apply")
+	if strings.Contains(out.String(), "Warning") {
+		t.Errorf("limits must not warn: %s", out.String())
+	}
+	for path, want := range map[string]bool{
+		filepath.Join(p.Home, ".claude/CLAUDE.md"): true,
+		filepath.Join(p.Home, ".codex/AGENTS.md"):  false,
+		filepath.Join(p.OpenCode, "AGENTS.md"):     false,
+	} {
+		if got := bytes.Contains(harnessRead(t, path), []byte("For Claude alone.")); got != want {
+			t.Errorf("%s has the Claude instructions = %v, want %v", path, got, want)
+		}
+	}
+	for path, want := range map[string]bool{
+		filepath.Join(p.Home, ".agents/skills/check"):      true,
+		filepath.Join(p.Home, ".claude/skills/check"):      false,
+		filepath.Join(p.OpenCode, "skills/check"):          false,
+		filepath.Join(p.Home, ".claude/agents/review.md"):  false,
+		filepath.Join(p.Home, ".codex/agents/review.toml"): false,
+	} {
+		if _, err := os.Lstat(path); (err == nil) != want {
+			t.Errorf("%s exists = %v, want %v", path, err == nil, want)
+		}
+	}
+	native := harnessRead(t, filepath.Join(p.OpenCode, "opencode.json"))
+	if !bytes.Contains(native, []byte(`"tools"`)) || bytes.Contains(native, []byte(`"only"`)) {
+		t.Errorf("opencode.json: %s", native)
+	}
+}

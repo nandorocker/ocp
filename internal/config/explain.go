@@ -17,6 +17,8 @@ type Attribution struct {
 	// shared setup already defined. Declaring something new, or declaring the
 	// same value again, is not an override.
 	Override bool
+	// Only is the entry's own limit, if it has one.
+	Only Only
 }
 
 // SkillView is a resolved skill and its attribution.
@@ -65,32 +67,59 @@ type Explanation struct {
 // the layer that supplied it. It describes the configuration file and what it
 // affects, so it covers every machine, not just the current one.
 func (doc *Document) Explain() Explanation {
-	out := Explanation{Setup: doc.Resolve(""), Machines: sortedKeys(doc.Machines)}
+	out := Explanation{Setup: doc.Shared(), Machines: doc.machineNames()}
 	t := newOriginTracker()
 	t.apply(Attribution{}, compositionFromDocument(doc))
 	out.fillFrom(t, out.Setup)
-	for _, m := range out.Machines {
+	for _, m := range sortedKeys(doc.Machines) {
 		tm := newOriginTracker()
 		tm.apply(Attribution{}, compositionFromDocument(doc))
 		tm.apply(Attribution{Machine: m}, compositionFromOverlay(doc.Machines[m]))
 		var view Explanation
-		view.fillFrom(tm, doc.Resolve(m))
+		view.fillFrom(tm, doc.merged(m))
 		out.addMachine(m, view)
 	}
 	return out
 }
 
+// machineNames lists every machine the document mentions.
+func (doc *Document) machineNames() []string {
+	names := map[string]bool{}
+	for m := range doc.Machines {
+		names[m] = true
+	}
+	for _, only := range doc.only {
+		for _, m := range only.Machine {
+			names[m] = true
+		}
+	}
+	_ = eachConfigEntry(doc.Config, func(parent map[string]any, name, _ string) error {
+		only, _ := onlyFromValue(parent[name].(map[string]any)["only"])
+		for _, m := range only.Machine {
+			names[m] = true
+		}
+		return nil
+	})
+	return sortedKeys(names)
+}
+
+// limited adds an entry's own limit to where it comes from.
+func (a Attribution) limited(only Only) Attribution {
+	a.Only = only
+	return a
+}
+
 // fillFrom builds the annotated lists of p from the tracker's final state.
 func (v *Explanation) fillFrom(t *originTracker, p Setup) {
 	for _, s := range p.Skills {
-		v.Skills = append(v.Skills, SkillView{s, t.skills[s.identity()]})
+		v.Skills = append(v.Skills, SkillView{s, t.skills[s.identity()].limited(p.only[skillKey(s)])})
 	}
 	seen := map[string]bool{}
 	addPlugin := func(plugin string) {
 		id := pluginIdentity(plugin)
 		if !seen[id] {
 			seen[id] = true
-			v.Plugins = append(v.Plugins, PluginView{plugin, t.plugins[id]})
+			v.Plugins = append(v.Plugins, PluginView{plugin, t.plugins[id].limited(p.only[pluginKey(plugin)])})
 		}
 	}
 	for _, plugin := range p.Plugins {
@@ -100,14 +129,18 @@ func (v *Explanation) fillFrom(t *originTracker, p Setup) {
 		addPlugin(plugin)
 	}
 	for _, name := range sortedKeys(p.Agents) {
-		v.Agents = append(v.Agents, NamedView{name, t.agents[name]})
+		v.Agents = append(v.Agents, NamedView{name, t.agents[name].limited(p.only[agentKey(name)])})
 	}
 	for _, in := range p.Instructions {
-		v.Instructions = append(v.Instructions, NamedView{in, t.instructions[in]})
+		v.Instructions = append(v.Instructions, NamedView{in, t.instructions[in].limited(p.only[instructionKey(in)])})
 	}
 	for _, path := range sortedKeys(t.config) {
 		c := t.config[path]
-		v.Config = append(v.Config, ConfigView{Path: path, Value: c.merged, Attribution: c.Attribution})
+		var only Only
+		if entry, ok := c.merged.(map[string]any); ok && strings.Contains(path, ".") {
+			only, _ = onlyFromValue(entry["only"])
+		}
+		v.Config = append(v.Config, ConfigView{Path: path, Value: c.merged, Attribution: c.limited(only)})
 	}
 }
 
@@ -248,7 +281,7 @@ func (t *originTracker) apply(layer Attribution, c composition) {
 			continue // the same declaration again keeps its first origin
 		}
 		t.skillDecl[id] = s.declaration()
-		t.skills[id] = Attribution{layer.Machine, existedSkill[id]}
+		t.skills[id] = Attribution{Machine: layer.Machine, Override: existedSkill[id]}
 	}
 
 	plugins := append(append([]string(nil), c.plugins...), ConfigPluginNames(c.config)...)
@@ -262,7 +295,7 @@ func (t *originTracker) apply(layer Attribution, c composition) {
 			continue // same plugin (a local file is identified by its path)
 		}
 		t.pluginText[id] = plugin
-		t.plugins[id] = Attribution{layer.Machine, existedPlugin[id]}
+		t.plugins[id] = Attribution{Machine: layer.Machine, Override: existedPlugin[id]}
 	}
 
 	for name, agent := range c.agents {
@@ -273,12 +306,12 @@ func (t *originTracker) apply(layer Attribution, c composition) {
 		}
 		t.agentSeen[name] = merged
 		if !had {
-			t.agents[name] = Attribution{layer.Machine, false}
+			t.agents[name] = Attribution{Machine: layer.Machine, Override: false}
 			continue
 		}
 		// Only a different file or a changed existing setting replaces anything.
 		if (agent.File != "" && agent.File != prev.File) || differs(prev.Config, agent.Config) {
-			t.agents[name] = Attribution{layer.Machine, true}
+			t.agents[name] = Attribution{Machine: layer.Machine, Override: true}
 		}
 	}
 
@@ -292,12 +325,12 @@ func (t *originTracker) apply(layer Attribution, c composition) {
 		t.dropStale(e)
 		prev, existed := t.config[e.path]
 		if !existed {
-			t.config[e.path] = configAttr{Attribution{layer.Machine, false}, e.value}
+			t.config[e.path] = configAttr{Attribution{Machine: layer.Machine, Override: false}, e.value}
 			continue
 		}
 		merged := mergeValue(prev.merged, e.value)
 		if differs(prev.merged, e.value) {
-			t.config[e.path] = configAttr{Attribution{layer.Machine, true}, merged}
+			t.config[e.path] = configAttr{Attribution{Machine: layer.Machine, Override: true}, merged}
 			continue
 		}
 		prev.merged = merged // nothing replaced: keep the first origin

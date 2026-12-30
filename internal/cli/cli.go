@@ -499,7 +499,7 @@ func gitSkills(source string) ([]config.Skill, error) {
 	if e != nil {
 		return nil, e
 	}
-	setup := d.Resolve("")
+	setup := d.Shared()
 	seen := map[string]bool{}
 	var out []config.Skill
 	for _, s := range append(append([]config.Skill(nil), setup.Skills...), setup.DisabledSkills...) {

@@ -109,6 +109,38 @@ machines:
 
 A `machines.<name>` overlay is merged on top of the shared setup on that machine only. It accepts the same keys as the root. On the machine named `windy`, OCP also appends `hosts/windy.md` to the instructions if that file exists; no declaration is needed.
 
+### Limiting one entry
+
+`only:` limits a single entry to some harnesses, some machines, or both:
+
+```yaml
+instructions:
+  - guides/style.md
+  - {file: guides/claude.md, only: {harness: claude}}
+skills:
+  - stop-slop
+  - {skill: "github:anthropics/skills//skills/pdf", only: {harness: [claude, codex], machine: windy}}
+plugins:
+  - {plugin: notify.ts, only: {machine: windy}}
+agents:
+  reviewer:
+    file: agents/reviewer.md
+    only: {harness: claude}
+config:
+  mcp:
+    servers:
+      figma:
+        type: remote
+        url: http://127.0.0.1:9300/mcp
+        only: {harness: codex}
+```
+
+- Each of `harness` and `machine` takes one name or a list. An entry with both must match both.
+- It works on instructions, skills, plugins, agents, MCP servers and OpenCode providers. Plugins and providers take `machine` only, because just OpenCode reads them.
+- Inside a `machines.<name>` overlay, `only: {harness: claude}` means "on this machine, and only for Claude Code".
+- To give each harness its own model, use a [model mapping](docs/multi-harness.md#models).
+- `ocp show` lists every entry with its limits.
+
 ### Skills and plugins
 
 Local skills live under `skills/` (including nested folders such as `skills/apple/`). List paths relative to that folder: `skills: [stop-slop, apple/swiftlint]`. Folder names do not enable skills automatically; only listed skills are installed. Existing `./skills/...` declarations remain supported. Git-backed skills use a Git URL (`https://`, `ssh://` or `git@host:path`, any host) or the `github:owner/repo` shorthand. Append `//<subpath>` to take one skill folder from a repository that holds many, and `@<ref>` to pin a tag, branch or commit:
@@ -244,7 +276,7 @@ ocp reset
 
 `ocp show` lists the whole setup: models, skills, plugins, MCP servers, providers, agents and instructions, for every machine and not only this one. It reads the source, so it works before `ocp apply`.
 
-- **Machine column:** shared entries carry no mark. An entry from a machine's overlay shows that machine's name; your current machine is bold.
+- **Machine column:** shared entries carry no mark. An entry from a machine's overlay shows that machine's name, and an entry with `only:` shows its machines and harnesses; your current machine is bold.
 - **Overrides:** an entry marked `*` replaces a different shared value on that machine.
 - **Sources:** Git skills show just their repository, since Git is the default. Other sources are labelled `local`, `npm`, `path`, `remote` or `stdio`. MCP servers appear by name and type only; settings, headers and secrets are never printed, and credentials embedded in Git URLs are stripped.
 - **Long lists:** more than eight skills are grouped by repository unless you pass `--all`.

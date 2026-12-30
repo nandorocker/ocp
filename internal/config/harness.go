@@ -17,9 +17,10 @@ func (d *Document) EnabledHarnesses() []string {
 	return append([]string(nil), d.Harnesses...)
 }
 
-func knownHarness(name string) bool {
-	return name == "opencode" || name == "claude" || name == "codex"
-}
+// Harnesses lists every harness OCP can manage.
+var Harnesses = []string{"opencode", "claude", "codex"}
+
+func knownHarness(name string) bool { return slices.Contains(Harnesses, name) }
 
 func harnesses(node *yaml.Node) ([]string, error) {
 	values, err := stringsList(node, "harnesses")
@@ -71,7 +72,7 @@ func ValidateModel(value any) error { return validateModel(value) }
 
 func modelValue(node *yaml.Node, label string) (any, error) {
 	if node.Kind == yaml.MappingNode {
-		if _, err := mapping(node, label, "opencode", "claude", "codex"); err != nil {
+		if _, err := mapping(node, label, Harnesses...); err != nil {
 			return nil, err
 		}
 	}

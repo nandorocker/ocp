@@ -451,3 +451,30 @@ func readFile(t *testing.T, name string) string {
 	}
 	return string(b)
 }
+
+func TestShowListsLimits(t *testing.T) {
+	_, r, out := showSetup(t, "windy", map[string]string{"source.txt": "", "ocp.yaml": `version: 1
+skills:
+  - {skill: "github:a/pair", only: {harness: [claude, codex], machine: windy}}
+  - {skill: "github:a/claude", only: {harness: claude}}
+  - github:a/all
+`})
+	if err := r.Run([]string{"show"}); err != nil {
+		t.Fatal(err)
+	}
+	want := "skills\n  claude  a/claude  claude\n  all     a/all\n  pair    a/pair    windy / claude, codex\n"
+	if !strings.Contains(out.String(), want) {
+		t.Errorf("got:\n%s\nwant:\n%s", out.String(), want)
+	}
+	out.Reset()
+	if err := r.Run([]string{"show", "--json"}); err != nil {
+		t.Fatal(err)
+	}
+	var doc showDoc
+	if err := json.Unmarshal(out.Bytes(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if only := doc.Skills[0].Only; only == nil || only.Machine[0] != "windy" || len(only.Harness) != 2 {
+		t.Errorf("JSON lacks the limit: %s", out.String())
+	}
+}

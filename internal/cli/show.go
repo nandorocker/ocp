@@ -10,6 +10,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -48,6 +49,8 @@ type showEntry struct {
 	Ref      string `json:"ref,omitempty"`
 	Machine  string `json:"machine,omitempty"`
 	Override bool   `json:"override,omitempty"`
+	// Only is the entry's own limit to harnesses and machines.
+	Only *config.Only `json:"only,omitempty"`
 }
 
 // label is the source column: the repository for Git skills (git is the
@@ -158,6 +161,10 @@ func buildShow(v config.Explanation, source string) showDoc {
 
 func attributed(e showEntry, a config.Attribution) showEntry {
 	e.Machine, e.Override = clean(a.Machine), a.Override
+	if len(a.Only.Harness)+len(a.Only.Machine) > 0 {
+		only := a.Only
+		e.Only = &only
+	}
 	return e
 }
 
@@ -446,13 +453,32 @@ func (v *showView) machine(name string) string {
 	return v.style(color.ANSIMagenta, name)
 }
 
-// origin renders the origin column: the machine of an overlay entry, nothing
-// for shared entries.
-func (v *showView) origin(e showEntry) string {
-	if e.Machine == "" {
-		return ""
+// machines lists the machines an entry is limited to, by its overlay or by its
+// own only:. It is empty when the entry reaches every machine.
+func (e showEntry) machines() []string {
+	if e.Machine != "" {
+		return []string{e.Machine}
 	}
-	return v.machine(e.Machine)
+	if e.Only != nil {
+		return e.Only.Machine
+	}
+	return nil
+}
+
+// origin renders the origin column: the machines and harnesses an entry is
+// limited to, nothing for entries that go everywhere.
+func (v *showView) origin(e showEntry) string {
+	var parts, names []string
+	for _, m := range e.machines() {
+		names = append(names, v.machine(m))
+	}
+	if len(names) > 0 {
+		parts = append(parts, strings.Join(names, ", "))
+	}
+	if e.Only != nil && len(e.Only.Harness) > 0 {
+		parts = append(parts, v.style(color.ANSICyan, strings.Join(e.Only.Harness, ", ")))
+	}
+	return strings.Join(parts, v.glyph(" · ", " / "))
 }
 
 func (v *showView) kindStyle(label string) string {
@@ -469,10 +495,11 @@ func (v *showView) kindStyle(label string) string {
 
 // rank orders entries: shared first, then the current machine, then the others.
 func (v *showView) rank(e showEntry) int {
+	machines := e.machines()
 	switch {
-	case e.Machine == "":
+	case len(machines) == 0:
 		return 0
-	case e.Machine == v.current:
+	case slices.Contains(machines, v.current):
 		return 1
 	}
 	return 2
@@ -542,7 +569,7 @@ func (v *showView) setup(p showDoc) {
 	}
 }
 
-// groupSkills groups skills by source and machine, largest group first.
+// groupSkills groups skills by source and limits, largest group first.
 func groupSkills(es []showEntry) []tableRow {
 	type group struct {
 		row tableRow
@@ -551,7 +578,10 @@ func groupSkills(es []showEntry) []tableRow {
 	var groups []*group
 	index := map[string]*group{}
 	for _, e := range es {
-		k := e.label() + "\x00" + e.Machine
+		k := e.label() + "\x00" + strings.Join(e.machines(), ",")
+		if e.Only != nil {
+			k += "\x00" + strings.Join(e.Only.Harness, ",")
+		}
 		g := index[k]
 		if g == nil {
 			g = &group{row: tableRow{source: e.label(), entry: e}}
