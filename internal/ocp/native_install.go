@@ -312,6 +312,27 @@ func guideBlock(guide []byte) []byte {
 	return []byte("\n<!-- BEGIN OCP MANAGED -->\n" + strings.TrimRight(string(guide), "\n") + "\n<!-- END OCP MANAGED -->\n")
 }
 
+// cutGuideBlock removes the recorded block from a guide file. Only the block
+// from marker to marker has to be unchanged: editing the user's own text around
+// it often takes the newlines next to the markers too. ok is false when the
+// block is not there exactly once.
+func cutGuideBlock(guide, recorded []byte) (rest []byte, ok bool) {
+	block := bytes.TrimSpace(recorded)
+	if bytes.Count(guide, block) != 1 {
+		return guide, false
+	}
+	before, after, _ := bytes.Cut(guide, block)
+	// The newline on each side is OCP's, if it is still there.
+	before = bytes.TrimSuffix(before, []byte("\n"))
+	after = bytes.TrimPrefix(after, []byte("\n"))
+	rest = append(rest, before...)
+	// Never join the user's line above the block to the one below it.
+	if len(before) > 0 && len(after) > 0 && !bytes.HasSuffix(before, []byte("\n")) {
+		rest = append(rest, '\n')
+	}
+	return append(rest, after...), true
+}
+
 // PlanNativeInstall validates every affected native file without writing it.
 func PlanNativeInstall(p Paths, harness string, rendered NativeSetup) (NativeInstallPlan, error) {
 	return planNative(p, harness, rendered, false)
@@ -607,9 +628,10 @@ func planNative(p Paths, harness string, rendered NativeSetup, reset bool) (Nati
 	if len(old.Guide) > 0 {
 		next.GuideOriginalExists = old.GuideOriginalExists
 	}
-	edited := len(old.Guide) > 0 && bytes.Count(guide, old.Guide) != 1
+	edited := false
 	if len(old.Guide) > 0 {
-		guide = bytes.Replace(guide, old.Guide, nil, 1)
+		rest, ok := cutGuideBlock(guide, old.Guide)
+		guide, edited = rest, !ok
 	}
 	if edited {
 		conflicts.add("%s managed instruction block was edited outside OCP", harness)
