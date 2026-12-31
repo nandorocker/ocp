@@ -679,6 +679,9 @@ func (r *Runner) syncLocked(p ocp.Paths, s *ocp.State, o syncOptions) ([]reposit
 	rr, e := r.syncSource(p, s, o)
 	r.record(p, s.Source, e, true)
 	if !rr.NoGit {
+		if fetch := new(repository.FetchError); !errors.As(e, &fetch) {
+			r.answer(p, s)
+		}
 		r.shareReport(p, s)
 	}
 	if e != nil || rr.From == "" {
@@ -709,7 +712,7 @@ func (r *Runner) syncSource(p ocp.Paths, s *ocp.State, o syncOptions) (repositor
 		_ = repository.FetchReports(s.Source)
 	}
 	r.reportRepository(rr)
-	if last := ocp.LoadActivity(p); o.auto && !rr.NoGit && last.Error == "" && last.Version == r.Version && last.Applied == repository.Head(s.Source) {
+	if last := ocp.LoadActivity(p); o.auto && !rr.NoGit && last.Error == "" && last.Version == r.Version && last.Applied == repository.Head(s.Source) && len(unanswered(s.Source, s.Machine, last.Answered)) == 0 {
 		return rr, nil
 	}
 	return rr, r.applySynced(p, s, rr, o.force)

@@ -14,9 +14,42 @@ import (
 type Only struct {
 	Harness []string `json:"harness,omitempty"`
 	Machine []string `json:"machine,omitempty"`
+	// ByMachine replaces both lists on the machines it names: the harnesses
+	// that get the entry there, or just "all" or "none".
+	ByMachine map[string][]string `json:"by_machine,omitempty"`
 }
 
-func (o Only) isZero() bool { return len(o.Harness)+len(o.Machine) == 0 }
+const (
+	allHarnesses = "all"
+	noHarness    = "none"
+)
+
+func (o Only) isZero() bool { return len(o.Harness)+len(o.Machine)+len(o.ByMachine) == 0 }
+
+// on returns the limit as it stands on one machine, which leaves harnesses
+// only, and whether the entry reaches that machine at all.
+func (o Only) on(machine string) (Only, bool) {
+	names, ok := o.ByMachine[machine]
+	switch {
+	case !ok:
+		return Only{Harness: o.Harness}, o.onMachine(machine)
+	case slices.Equal(names, []string{noHarness}):
+		return Only{}, false
+	case slices.Equal(names, []string{allHarnesses}):
+		return Only{}, true
+	}
+	return Only{Harness: names}, true
+}
+
+// namesHarness reports whether the limit names any single harness.
+func (o Only) namesHarness() bool {
+	for _, names := range o.ByMachine {
+		if names[0] != allHarnesses && names[0] != noHarness {
+			return true
+		}
+	}
+	return len(o.Harness) > 0
+}
 
 func (o Only) onHarness(name string) bool {
 	return len(o.Harness) == 0 || slices.Contains(o.Harness, name)
@@ -60,24 +93,31 @@ func mergeOnly(base, child composition) map[string]Only {
 // For returns the setup as one harness gets it, without the entries limited to
 // other harnesses.
 func (s Setup) For(harness string) Setup {
-	return s.filter(func(o Only) bool { return o.onHarness(harness) }, true)
+	return s.filter(func(o Only) (Only, bool) { return Only{}, o.onHarness(harness) })
 }
 
 // forMachine drops the entries limited to other machines. Limits on harnesses
 // stay for For to apply.
 func (s Setup) forMachine(machine string) Setup {
-	return s.filter(func(o Only) bool { return o.onMachine(machine) }, false)
+	return s.filter(func(o Only) (Only, bool) { return o.on(machine) })
 }
 
-// filter keeps the entries that match. strip also removes the limits, which
-// harnesses must never see.
-func (s Setup) filter(match func(Only) bool, strip bool) Setup {
-	s.Skills = keep(s.Skills, func(v Skill) bool { return match(s.only[skillKey(v)]) })
-	s.Plugins = keep(s.Plugins, func(v string) bool { return match(s.only[pluginKey(v)]) })
-	s.Instructions = keep(s.Instructions, func(v string) bool { return match(s.only[instructionKey(v)]) })
+// filter keeps the entries that pass, each with the limit it has left.
+func (s Setup) filter(pass func(Only) (Only, bool)) Setup {
+	left := map[string]Only{}
+	match := func(key string) bool {
+		only, ok := pass(s.only[key])
+		if ok && !only.isZero() {
+			left[key] = only
+		}
+		return ok
+	}
+	s.Skills = keep(s.Skills, func(v Skill) bool { return match(skillKey(v)) })
+	s.Plugins = keep(s.Plugins, func(v string) bool { return match(pluginKey(v)) })
+	s.Instructions = keep(s.Instructions, func(v string) bool { return match(instructionKey(v)) })
 	s.Agents = cloneAgents(s.Agents)
 	for name := range s.Agents {
-		if !match(s.only[agentKey(name)]) {
+		if !match(agentKey(name)) {
 			delete(s.Agents, name)
 		}
 	}
@@ -85,16 +125,16 @@ func (s Setup) filter(match func(Only) bool, strip bool) Setup {
 	eachConfigEntry(s.Config, func(parent map[string]any, name, _ string) error {
 		entry := parent[name].(map[string]any)
 		only, _ := onlyFromValue(entry["only"])
-		if !match(only) {
+		if only, ok := pass(only); !ok {
 			delete(parent, name)
-		} else if strip {
+		} else if only.isZero() {
 			delete(entry, "only")
+		} else {
+			entry["only"] = onlyValue(only)
 		}
 		return nil
 	})
-	if strip {
-		s.only = nil
-	}
+	s.only = left
 	return s
 }
 
@@ -149,7 +189,7 @@ func eachConfigEntry(cfg map[string]any, fn func(parent map[string]any, name, pa
 func validateConfigOnly(cfg map[string]any, label string) error {
 	return eachConfigEntry(cfg, func(parent map[string]any, name, path string) error {
 		only, err := onlyFromValue(parent[name].(map[string]any)["only"])
-		if err == nil && len(only.Harness) > 0 && !strings.HasPrefix(path, "mcp") {
+		if err == nil && only.namesHarness() && !strings.HasPrefix(path, "mcp") {
 			err = errOpenCodeOnly
 		}
 		if err != nil {
@@ -161,7 +201,7 @@ func validateConfigOnly(cfg map[string]any, label string) error {
 
 var errOpenCodeOnly = errors.New("only: harness has no use here, because only OpenCode reads this; use only: {machine: ...}")
 
-const onlyForm = "only must be a mapping such as {harness: claude}, {machine: laptop} or both, with one name or a list"
+const onlyForm = "only must be a mapping such as {harness: claude}, {machine: laptop} or both, with one name or a list, and by_machine: {laptop: codex} for a machine that differs"
 
 func parseOnly(node *yaml.Node) (Only, error) {
 	value, err := nativeValue(node)
@@ -181,6 +221,13 @@ func onlyFromValue(value any) (Only, error) {
 	}
 	var out Only
 	for _, key := range sortedKeys(m) {
+		if key == "by_machine" {
+			var err error
+			if out.ByMachine, err = byMachine(m[key]); err != nil {
+				return Only{}, err
+			}
+			continue
+		}
 		names, err := oneOrMore(m[key])
 		if err != nil {
 			return Only{}, err
@@ -203,6 +250,30 @@ func onlyFromValue(value any) (Only, error) {
 		default:
 			return Only{}, fmt.Errorf("only: unknown key %q; %s", key, onlyForm)
 		}
+	}
+	return out, nil
+}
+
+func byMachine(value any) (map[string][]string, error) {
+	m, ok := value.(map[string]any)
+	if !ok || len(m) == 0 {
+		return nil, errors.New("only: by_machine must map a machine to its harnesses, all or none, such as {laptop: [claude, codex]}")
+	}
+	out := make(map[string][]string, len(m))
+	for _, machine := range sortedKeys(m) {
+		if err := validName("machine", machine); err != nil {
+			return nil, fmt.Errorf("only: by_machine: %w", err)
+		}
+		names, err := oneOrMore(m[machine])
+		if err != nil {
+			return nil, fmt.Errorf("only: by_machine: %s needs its harnesses, all or none", machine)
+		}
+		for _, name := range names {
+			if !knownHarness(name) && (len(names) > 1 || name != allHarnesses && name != noHarness) {
+				return nil, fmt.Errorf("only: by_machine: %s: unknown harness %q; use all, none, or some of: %s", machine, name, strings.Join(Harnesses, ", "))
+			}
+		}
+		out[machine] = names
 	}
 	return out, nil
 }
@@ -250,7 +321,7 @@ func limitedList(node *yaml.Node, label, key string, identity func(string) strin
 			if limit, err = requiredOnly(values["only"]); err != nil {
 				return nil, fmt.Errorf("%s: %w", label, err)
 			}
-			if key == "plugin" && len(limit.Harness) > 0 {
+			if key == "plugin" && limit.namesHarness() {
 				return nil, fmt.Errorf("%s: %w", label, errOpenCodeOnly)
 			}
 		}
@@ -291,12 +362,12 @@ func addOnly(only map[string]Only, seen map[string]bool, key string, limit Only)
 func rejectMachineLimit(o MachineOverlay, label string) error {
 	err := fmt.Errorf("%s already limits its entries to that machine; only: takes just harness: there", label)
 	for _, only := range o.only {
-		if len(only.Machine) > 0 {
+		if len(only.Machine)+len(only.ByMachine) > 0 {
 			return err
 		}
 	}
 	return eachConfigEntry(o.Config, func(parent map[string]any, name, _ string) error {
-		if only, _ := onlyFromValue(parent[name].(map[string]any)["only"]); len(only.Machine) > 0 {
+		if only, _ := onlyFromValue(parent[name].(map[string]any)["only"]); len(only.Machine)+len(only.ByMachine) > 0 {
 			return err
 		}
 		return nil

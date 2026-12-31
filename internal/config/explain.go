@@ -92,10 +92,16 @@ func (doc *Document) machineNames() []string {
 		for _, m := range only.Machine {
 			names[m] = true
 		}
+		for m := range only.ByMachine {
+			names[m] = true
+		}
 	}
 	_ = eachConfigEntry(doc.Config, func(parent map[string]any, name, _ string) error {
 		only, _ := onlyFromValue(parent[name].(map[string]any)["only"])
 		for _, m := range only.Machine {
+			names[m] = true
+		}
+		for m := range only.ByMachine {
 			names[m] = true
 		}
 		return nil

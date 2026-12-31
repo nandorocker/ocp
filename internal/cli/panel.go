@@ -75,6 +75,7 @@ func (r *Runner) panelHandler(p ocp.Paths) http.Handler {
 	mux.HandleFunc("GET /api/state", s.handle(func(*http.Request) (any, error) { return s.state() }))
 	mux.HandleFunc("GET /api/file", s.handle(func(q *http.Request) (any, error) { return s.readFile(q.URL.Query().Get("name")) }))
 	mux.HandleFunc("POST /api/sync", s.change(s.sync))
+	mux.HandleFunc("POST /api/refresh", s.change(s.refresh))
 	mux.HandleFunc("POST /api/undo", s.change(s.undo))
 	mux.HandleFunc("POST /api/limits", s.change(s.limits))
 	mux.HandleFunc("POST /api/remove", s.change(s.remove))
@@ -182,7 +183,15 @@ type panelMachine struct {
 	State   string `json:"state"`
 	Current bool   `json:"current"`
 	Seen    bool   `json:"seen"`
+	// Uses is the harnesses the setup manages on this machine.
+	Uses []string `json:"uses"`
+	// Asked is when it was asked to sync, while it has not answered.
+	Asked *time.Time `json:"asked,omitempty"`
 }
+
+// silentAfter is how long a machine may go unheard. A healthy one reports every
+// reportEvery while it is awake, so this allows for a weekend off.
+const silentAfter = 72 * time.Hour
 
 type panelState struct {
 	Machine   string              `json:"machine"`
@@ -258,18 +267,31 @@ func (s *panelServer) state() (*panelState, error) {
 			seen = true
 			m.Time, m.Version, m.Harnesses, m.Auto = time.Now(), s.r.Version, installedHarnesses(s.p), auto != nil
 			if out.LastSync != nil {
-				m.Applied, m.Error = out.LastSync.Applied, out.LastSync.Error
+				m.Applied, m.Error, m.Answered = out.LastSync.Applied, out.LastSync.Error, out.LastSync.Answered
 			}
 		}
 		if m.Harnesses == nil {
 			m.Harnesses = []string{}
 		}
-		view := panelMachine{machineReport: m, Current: name == state.Machine, Seen: seen}
+		view := panelMachine{machineReport: m, Current: name == state.Machine, Seen: seen, Uses: []string{}}
+		if doc != nil {
+			view.Uses = doc.EnabledHarnesses(name)
+		}
+		// A machine synced by hand runs nothing that could answer.
+		if m.Auto {
+			for _, q := range unanswered(source, name, m.Answered) {
+				if view.Asked == nil || q.Time.After(*view.Asked) {
+					view.Asked = &q.Time
+				}
+			}
+		}
 		switch {
 		case !seen:
 			view.State = "unknown"
 		case m.Error != "":
 			view.State = "problem"
+		case m.Auto && time.Since(m.Time) > silentAfter:
+			view.State = "silent"
 		case head == "" || m.Applied == head:
 			view.State = "current"
 		default:
@@ -370,8 +392,32 @@ func (s *panelServer) readFile(name string) (any, error) {
 	return map[string]string{"name": name, "text": string(b), "hash": textHash(b)}, nil
 }
 
-func (s *panelServer) sync(r *Runner, state *ocp.State, _ panelRequest) error {
+// sync syncs this machine, asks one other machine to, or does both for all of
+// them when no name is given.
+func (s *panelServer) sync(r *Runner, state *ocp.State, q panelRequest) error {
+	here := q.Name != "" && q.Name == state.Machine
+	if !here && repository.HasUpstream(state.Source) {
+		if q.Name != "" {
+			if err := config.ValidMachineName(q.Name); err != nil {
+				return panelError{http.StatusBadRequest, err}
+			}
+		}
+		if err := repository.RequestSync(state.Source, q.Name); err != nil {
+			return fmt.Errorf("the other machines could not be asked: %w", err)
+		}
+		if q.Name != "" {
+			return nil
+		}
+	}
 	return r.publish(s.p, state)
+}
+
+// refresh gets the other machines' news without changing anything.
+func (s *panelServer) refresh(_ *Runner, state *ocp.State, _ panelRequest) error {
+	if !repository.HasUpstream(state.Source) {
+		return nil
+	}
+	return repository.FetchReports(state.Source)
 }
 
 // publish applies the source here and, when it has an upstream, everywhere.

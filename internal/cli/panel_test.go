@@ -187,3 +187,42 @@ func TestPanelRefusesOtherSites(t *testing.T) {
 		t.Errorf("tailnet page = %d", w.Code)
 	}
 }
+
+func TestPanelAsksOtherMachinesToSync(t *testing.T) {
+	a, b, c := panelFor(t)
+	installFakeOCP(t)
+	a.run("auto", "on")
+	b.run("auto", "on")
+	b.run("sync")
+	asked := func() string {
+		c.post("/api/refresh", map[string]any{}, 200)
+		var names []string
+		for _, m := range c.state().Machines {
+			if m.Asked != nil {
+				names = append(names, m.Machine)
+			}
+		}
+		return strings.Join(names, " ")
+	}
+	if got := asked(); got != "" {
+		t.Fatalf("waiting for %q before anything was asked", got)
+	}
+	c.post("/api/sync", map[string]any{}, 200)
+	if got := asked(); got != "laptop" {
+		t.Fatalf("after sync all, waiting for %q", got)
+	}
+	// The setup is up to date there, and it answers all the same.
+	b.run("auto", "run")
+	if got := asked(); got != "" {
+		t.Fatalf("still waiting for %q", got)
+	}
+	c.post("/api/sync", map[string]any{"name": "laptop"}, 200)
+	if got := asked(); got != "laptop" {
+		t.Fatalf("after asking laptop, waiting for %q", got)
+	}
+	b.run("auto", "run")
+	if got := asked(); got != "" {
+		t.Fatalf("still waiting for %q", got)
+	}
+	c.post("/api/sync", map[string]any{"name": "../x"}, http.StatusBadRequest)
+}
