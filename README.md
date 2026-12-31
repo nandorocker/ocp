@@ -23,7 +23,7 @@ The installer detects your platform, downloads the matching release archive, ver
 Pin a specific version with `OCP_VERSION`, or override the destination with `OCP_INSTALL`:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nandorocker/ocp/main/install.sh | OCP_VERSION=0.2.0 OCP_INSTALL=/usr/local/bin sh
+curl -fsSL https://raw.githubusercontent.com/nandorocker/ocp/main/install.sh | OCP_VERSION=0.3.0 OCP_INSTALL=/usr/local/bin sh
 ```
 
 Then initialize OCP:
@@ -184,16 +184,7 @@ ocp apply
 
 OCP preserves an existing global OpenCode configuration during setup. `ocp reset` restores it and leaves the canonical OCP source untouched.
 
-### Coming from profiles
-
-Earlier versions had profiles, with `ocp use` to switch between them. They were removed: there is one setup. `ocp` stops with an explanation when a source still has them. To update it:
-
-1. Move what you still use from the profiles into the top level of `ocp.yaml`.
-2. Put what only some machines need under `machines:`. This replaces `hosts:`.
-3. List a profile's `guide.md` under `instructions:`.
-4. Delete the `profiles/` folder or the `profiles:` key, then run `ocp apply --preview`.
-
-A profile's `files/` folder has no replacement. Every machine that syncs the source should run a version without profiles once you have done this.
+### Another machine
 
 For a Git-backed canonical source on another machine:
 
