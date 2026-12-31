@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -239,13 +240,75 @@ func PublishReport(source, machine string, report []byte) error {
 	return err
 }
 
-// FetchReports brings in what the other machines published.
+// A sync request asks other machines for a full sync at their next run. It is a
+// ref too: one for every machine, and one for each machine asked by itself.
+const (
+	requestAll     = "refs/ocp/requests/all"
+	requestMachine = "refs/ocp/requests/machines/"
+)
+
+func requestRef(machine string) string {
+	if machine == "" {
+		return requestAll
+	}
+	return requestMachine + machine
+}
+
+// RequestSync asks one machine, or all of them when machine is empty.
+func RequestSync(source, machine string) error {
+	remote, err := remoteName(source)
+	if err != nil {
+		return err
+	}
+	tree, err := gitInput(source, nil, "mktree")
+	if err != nil {
+		return err
+	}
+	// The time keeps two requests within one second apart.
+	commit, err := gitInput(source, nil, "commit-tree", tree, "-m", "sync request "+time.Now().UTC().Format(time.RFC3339Nano))
+	if err != nil {
+		return err
+	}
+	if _, err := git(source, "push", "--quiet", remote, "+"+commit+":"+requestRef(machine)); err != nil {
+		return err
+	}
+	_, err = git(source, "update-ref", requestRef(machine), commit)
+	return err
+}
+
+// Request is a known sync request.
+type Request struct {
+	ID   string
+	Time time.Time
+}
+
+// Requests returns what a machine was asked, as far as this copy knows.
+func Requests(source, machine string) []Request {
+	refs := []string{"for-each-ref", "--format=%(objectname) %(committerdate:unix)", requestAll}
+	if machine != "" {
+		refs = append(refs, requestRef(machine))
+	}
+	out, err := git(source, refs...)
+	if err != nil {
+		return nil
+	}
+	var list []Request
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		id, at, ok := strings.Cut(line, " ")
+		if seconds, err := strconv.ParseInt(at, 10, 64); ok && err == nil {
+			list = append(list, Request{id, time.Unix(seconds, 0)})
+		}
+	}
+	return list
+}
+
+// FetchReports brings in what the other machines published and asked.
 func FetchReports(source string) error {
 	remote, err := remoteName(source)
 	if err != nil {
 		return err
 	}
-	_, err = git(source, "fetch", "--quiet", remote, "+"+reportRefs+"*:"+reportRefs+"*")
+	_, err = git(source, "fetch", "--quiet", remote, "+"+reportRefs+"*:"+reportRefs+"*", "+refs/ocp/requests/*:refs/ocp/requests/*")
 	return err
 }
 

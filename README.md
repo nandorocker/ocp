@@ -136,7 +136,8 @@ config:
 ```
 
 - Each of `harness` and `machine` takes one name or a list. An entry with both must match both.
-- It works on instructions, skills, plugins, agents, MCP servers and OpenCode providers. Plugins and providers take `machine` only, because just OpenCode reads them.
+- `by_machine` says what is different on single machines, and replaces the rest of the limit there. It takes harnesses, `all` or `none`: `only: {by_machine: {laptop: [claude, codex], nas: none}}` goes everywhere, except to just two harnesses on `laptop` and not at all on `nas`. Every machine needs an OCP that knows this key, so run `ocp version` on each before you use it.
+- It works on instructions, skills, plugins, agents, MCP servers and OpenCode providers. Plugins and providers take `machine`, and `by_machine` with `all` or `none`, because just OpenCode reads them.
 - Inside a `machines.<name>` overlay, `only: {harness: claude}` means "on this machine, and only for Claude Code".
 - To give each harness its own model, use a [model mapping](docs/multi-harness.md#models).
 - `ocp show` lists every entry with its limits.
@@ -225,7 +226,7 @@ ocp auto off
 ocp panel            # http://127.0.0.1:7420/
 ```
 
-A web page that shows every instruction, skill, MCP server and agent as a row and every harness as a column. Plug an entry into a harness or out of it, limit it to a machine, remove it, edit the setup's files, and undo changes. It also shows how each machine is doing and what a harness could not take. Applying commits the change to your source and sends it to the other machines; `ocp.yaml` keeps its comments and layout.
+A web page that shows every instruction, skill, MCP server and agent as a row and every harness as a column. With "All machines" in view, a switch changes every machine, and a half-filled one is on for some of them. The menu at the end of a row chooses the machine that row shows, and its switches then change only that machine. Choosing a machine changes nothing by itself. The menu in the header does the same for every row. You can also remove entries, edit the setup's files, and undo changes. The top counts the machines that are up to date, have an update pending, failed, or went silent (nothing heard for three days). Click that line to open the full list, which you can filter by status and search; choose a machine there to see its setup. "Sync all" syncs the machine the panel runs on and asks the others to: the request travels with the source's repository, and each machine with automatic sync answers it at its next run with a full sync. The page shows who has yet to answer. With one machine in view you can sync or ask just that one. Applying commits the change to your source and sends it to the other machines; `ocp.yaml` keeps its comments and layout.
 
 The panel listens on this machine only and has no login. To reach it from your other devices, put it behind a private network such as Tailscale Serve. Whoever can open it can change what your agents run, so do not publish it.
 

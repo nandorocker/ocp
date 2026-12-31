@@ -229,17 +229,29 @@ func treeEdit(tree any, path []string, change func(parent any, key string) any) 
 }
 
 func onlyValue(o Only) map[string]any {
-	out := map[string]any{}
-	for key, names := range map[string][]string{"harness": o.Harness, "machine": o.Machine} {
+	oneOrList := func(names []string) any {
 		if len(names) == 1 {
-			out[key] = names[0]
-		} else if len(names) > 1 {
-			list := make([]any, len(names))
-			for i, n := range names {
-				list[i] = n
-			}
-			out[key] = list
+			return names[0]
 		}
+		list := make([]any, len(names))
+		for i, n := range names {
+			list[i] = n
+		}
+		return list
+	}
+	out := map[string]any{}
+	if len(o.Harness) > 0 {
+		out["harness"] = oneOrList(o.Harness)
+	}
+	if len(o.Machine) > 0 {
+		out["machine"] = oneOrList(o.Machine)
+	}
+	if len(o.ByMachine) > 0 {
+		by := map[string]any{}
+		for machine, names := range o.ByMachine {
+			by[machine] = oneOrList(names)
+		}
+		out["by_machine"] = by
 	}
 	return out
 }
@@ -576,13 +588,28 @@ func (e *editor) remove() error {
 
 // Describe names an entry's limits for a change message.
 func (o Only) Describe() string {
-	switch {
-	case o.isZero():
-		return "everywhere"
-	case len(o.Machine) == 0:
-		return "only for " + strings.Join(o.Harness, ", ")
-	case len(o.Harness) == 0:
-		return "only on " + strings.Join(o.Machine, ", ")
+	var parts []string
+	if len(o.Harness) > 0 {
+		parts = append(parts, "for "+strings.Join(o.Harness, ", "))
 	}
-	return fmt.Sprintf("only for %s on %s", strings.Join(o.Harness, ", "), strings.Join(o.Machine, ", "))
+	if len(o.Machine) > 0 {
+		parts = append(parts, "on "+strings.Join(o.Machine, ", "))
+	}
+	out := "everywhere"
+	if len(parts) > 0 {
+		out = "only " + strings.Join(parts, " ")
+	}
+	machines := sortedKeys(o.ByMachine)
+	if len(machines) > 3 {
+		return fmt.Sprintf("%s, different on %d machines", out, len(machines))
+	}
+	for i, m := range machines {
+		if i == 0 {
+			out += ", except "
+		} else {
+			out += " and "
+		}
+		out += m + ": " + strings.Join(o.ByMachine[m], ", ")
+	}
+	return out
 }

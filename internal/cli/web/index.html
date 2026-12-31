@@ -14,27 +14,40 @@
   <symbol id="i-mcp" viewBox="0 0 24 24"><path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4"/></symbol>
   <symbol id="i-agents" viewBox="0 0 24 24"><rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 8V4M9 13v1M15 13v1M10 17h4M2 13v3M22 13v3"/></symbol>
   <symbol id="i-plugins" viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><path d="M16.5 4v7M13 7.5h7"/></symbol>
-  <symbol id="i-machines" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></symbol>
+  <symbol id="i-sync" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.5-3.5L4 9M4 4v5h5M4 13a8 8 0 0 0 14.5 3.5L20 15M20 20v-5h-5"/></symbol>
+  <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 3v9M6.5 6.5a8 8 0 1 0 11 0"/></symbol>
   <symbol id="i-changes" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 7v5l3.5 2"/></symbol>
   <symbol id="i-files" viewBox="0 0 24 24"><path d="M3 6a2 2 0 0 1 2-2h4l2 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
   <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 13 4 4L19 7"/></symbol>
   <symbol id="i-alert" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16.5h.01"/></symbol>
+  <symbol id="i-silent" viewBox="0 0 24 24"><path d="M4 4l16 16M8.5 16a5 5 0 0 1 7 0M5 12.3a10 10 0 0 1 4.6-2.6M19 12.3a10 10 0 0 0-4.6-2.6M12 20h.01"/></symbol>
   <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
   <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
 </svg>
 <header class="top">
   <p class="brand"><img src="icon.svg" alt="" width="30" height="30">OCP</p>
-  <button id="sync" class="primary" type="button">Sync now</button>
 </header>
-<div class="lead">
-  <h1 id="headline">Loading the setup</h1>
-  <p id="summary" class="quiet"></p>
+<section class="overview" aria-label="Machines">
+  <div class="lead">
+    <div><h1><button id="drawer-toggle" type="button" aria-expanded="false" aria-controls="drawer" disabled><span id="headline">Loading the setup</span><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg></button></h1><p id="summary" class="quiet"></p></div>
+    <button id="sync-all" class="primary" type="button"></button>
+  </div>
   <p id="problem" class="problem" role="alert" hidden></p>
-</div>
-<section class="machines" aria-labelledby="machines-title"><h2 id="machines-title"><svg class="icon" aria-hidden="true"><use href="#i-machines"/></svg>Machines</h2><ul id="machines" class="plain"></ul></section>
+  <div id="drawer" class="drawer" inert><div>
+    <div class="filters"><div id="tabs" role="group" aria-label="Filter by status"></div>
+      <div id="finder" class="finder"><button id="find-open" type="button" aria-label="Find a machine" title="Find a machine"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></button><input id="find" type="search" placeholder="Find a machine…" aria-label="Find a machine" autocomplete="off" spellcheck="false"><button id="find-clear" type="button" aria-label="Clear" hidden><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></div>
+    </div>
+    <ul id="machines" class="plain"></ul>
+  </div></div>
+</section>
 <main>
   <section class="bay" aria-labelledby="bay-title">
-    <h2 id="bay-title" class="hidden">What each harness gets</h2>
+    <div class="scope">
+      <div><h2 id="bay-title"></h2><p id="scope-text" class="quiet"></p><p id="scope-problem" class="problem" hidden></p></div>
+      <div class="lead-actions"><button id="show-all" type="button" hidden>Show all machines</button><button id="sync" type="button" hidden></button></div>
+    </div>
     <div class="scroll"><table id="bay"></table></div>
     <details id="notes" class="notes" hidden><summary id="notes-title"></summary><ul id="notes-list" class="plain"></ul></details>
   </section>
@@ -44,7 +57,7 @@
   </aside>
 </main>
 <div id="pending" class="pending" hidden>
-  <p id="pending-text"></p>
+  <ul id="pending-text" class="plain"></ul>
   <button id="discard" type="button">Discard</button>
   <button id="apply" class="primary" type="button">Apply changes</button>
 </div>
@@ -62,6 +75,7 @@
   <p id="ask-text"></p>
   <div class="actions"><button id="ask-no" type="button">Cancel</button><button id="ask-yes" class="primary" type="button"></button></div>
 </dialog>
+<script src="limits.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

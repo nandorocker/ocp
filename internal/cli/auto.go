@@ -376,6 +376,29 @@ type machineReport struct {
 	Error     string    `json:"error,omitempty"`
 	Harnesses []string  `json:"harnesses"`
 	Auto      bool      `json:"auto"`
+	// Answered is the sync requests this machine has taken care of.
+	Answered []string `json:"answered,omitempty"`
+}
+
+// unanswered returns the requests to a machine that it has not taken care of.
+func unanswered(source, machine string, answered []string) []repository.Request {
+	return slices.DeleteFunc(repository.Requests(source, machine), func(q repository.Request) bool { return slices.Contains(answered, q.ID) })
+}
+
+// answer notes that a sync which reached the remote took care of what was
+// asked. A failed apply is an answer too: the report says what went wrong.
+func (r *Runner) answer(p ocp.Paths, s *ocp.State) {
+	a := ocp.LoadActivity(p)
+	if len(unanswered(s.Source, s.Machine, a.Answered)) == 0 {
+		return
+	}
+	a.Answered = nil
+	for _, q := range repository.Requests(s.Source, s.Machine) {
+		a.Answered = append(a.Answered, q.ID)
+	}
+	if err := ocp.SaveActivity(p, a); err != nil {
+		r.c.Muted("The result could not be recorded: " + err.Error())
+	}
 }
 
 // shareReport publishes this machine's state with the source. It only informs,
@@ -386,7 +409,7 @@ func (r *Runner) shareReport(p ocp.Paths, s *ocp.State) {
 	}
 	a := ocp.LoadActivity(p)
 	auto, _ := ocp.LoadAuto(p)
-	next := machineReport{Machine: s.Machine, Time: time.Now().UTC().Truncate(time.Second), Version: r.Version, OS: runtime.GOOS, Applied: a.Applied, Error: a.Error, Harnesses: installedHarnesses(p), Auto: auto != nil}
+	next := machineReport{Machine: s.Machine, Time: time.Now().UTC().Truncate(time.Second), Version: r.Version, OS: runtime.GOOS, Applied: a.Applied, Error: a.Error, Harnesses: installedHarnesses(p), Auto: auto != nil, Answered: a.Answered}
 	var old machineReport
 	if json.Unmarshal(repository.Reports(s.Source)[s.Machine], &old) == nil && next.Time.Sub(old.Time) < reportEvery {
 		same := next

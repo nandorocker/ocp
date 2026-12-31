@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -161,7 +162,7 @@ func buildShow(v config.Explanation, source string) showDoc {
 
 func attributed(e showEntry, a config.Attribution) showEntry {
 	e.Machine, e.Override = clean(a.Machine), a.Override
-	if len(a.Only.Harness)+len(a.Only.Machine) > 0 {
+	if len(a.Only.Harness)+len(a.Only.Machine)+len(a.Only.ByMachine) > 0 {
 		only := a.Only
 		e.Only = &only
 	}
@@ -478,6 +479,11 @@ func (v *showView) origin(e showEntry) string {
 	if e.Only != nil && len(e.Only.Harness) > 0 {
 		parts = append(parts, v.style(color.ANSICyan, strings.Join(e.Only.Harness, ", ")))
 	}
+	if e.Only != nil {
+		for _, m := range slices.Sorted(maps.Keys(e.Only.ByMachine)) {
+			parts = append(parts, v.machine(m)+": "+v.style(color.ANSICyan, strings.Join(e.Only.ByMachine[m], ", ")))
+		}
+	}
 	return strings.Join(parts, v.glyph(" · ", " / "))
 }
 
@@ -580,7 +586,7 @@ func groupSkills(es []showEntry) []tableRow {
 	for _, e := range es {
 		k := e.label() + "\x00" + strings.Join(e.machines(), ",")
 		if e.Only != nil {
-			k += "\x00" + strings.Join(e.Only.Harness, ",")
+			k += "\x00" + strings.Join(e.Only.Harness, ",") + "\x00" + fmt.Sprint(e.Only.ByMachine)
 		}
 		g := index[k]
 		if g == nil {
